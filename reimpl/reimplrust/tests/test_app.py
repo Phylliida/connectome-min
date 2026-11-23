@@ -37,7 +37,7 @@ in during one hears at once where it is.
 
 The parts (the chat, the tool calls, the large contexts, the companion, the lifted memories, the
 channels, the boards, the gateway, Claude Code, its fold, splicing, moved forks, messages queued
-during a call, a memory's progress) run at once, in processes of their own, each with its own mock; the first to fail stops the rest.
+during a call, a memory's progress, a session's prompt kept) run at once, in processes of their own, each with its own mock; the first to fail stops the rest.
 
     python3 tests/test_app.py [turns]
 """
@@ -69,7 +69,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 APP = Path(os.environ.get('CONNECTOME_WEB') or HERE.parent / 'target' / 'release' / 'connectome-web')   # CONNECTOME_WEB: test that build instead
 WINDOW = 8000
-LIFTED = 2300   # lifted's window: without lifting, its context stops fitting by the 31st turn
+LIFTED = 4300   # lifted's window: without lifting, its context stops fitting by the 31st turn
 seen = {'folds': {}, 'costs': {}, 'prompts': {}, 'calls': [], 'forming': False, 'prefills': 0, 'prefilled': [], 'failed': [], 'model': None, 'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0, 'problems': [], 'key': None, 'thought': 0, 'results': [], 'tool memories': 0, 'events': [], 'asked': [], 'limit': None, 'requests': [], 'retries': [], 'running': [], 'cut': [], 'planned': {}, 'passbacks': 0, 'forgetful': False, 'long-winded': False, 'memory max': [], 'heads': []}
 PONDERED = 'I weighed what this stretch should keep. '   # what a memory's summarizer thinks first: never sent again
 CIRCLE = ''.join(chr(0x4E00 + i * 7919 % 20000) for i in range(500))   # 1.5 KB of 500 distinct three-byte characters, so the stretch a loop is checked by starts inside one
@@ -122,13 +122,15 @@ class Mock(BaseHTTPRequestHandler):
             return self.problem(f'prompt is too long: {prompt} tokens and {request["max_tokens"]} to answer in a window of {seen["limit"]}')
         messages = request['messages']
         seen['requests'].append((request.get('system') or '', [t['name'] for t in request.get('tools') or []]))
-        last = ' '.join(b.get('text', '') for b in messages[-1]['content'])
+        spoken = lambda m: [b.get('text', '') for b in m['content'] if b['type'] == 'text' and not b['text'].startswith(CONTEXT_SAYS)]   # what's said, not the context message
+        last = ' '.join(spoken(messages[-1]))
         last = re.sub(r'^\s*\S+ (?:ended its turn|sends you a message while it works|asks you, and waits for your answer):\n\n', '', last)   # from a session's partner: what it says
         last = re.sub(r'^\s*(?:\S+|The user) posted in #\S+:\n\n([\s\S]*)\n\n\(To reply in #\S+, use message_channel [^\n]*\)(?:\n\nAbout #\S+: [\s\S]*)?$', r'\1', last)   # a post in a channel: what it says
         results = [b for b in messages[-1]['content'] if b['type'] == 'tool_result']
-        asked = next(' '.join(b.get('text', '') for b in m['content']) for m in reversed(messages) if m['role'] == 'user' and any(b['type'] == 'text' for b in m['content']))
+        asked = next(' '.join(spoken(m)) for m in reversed(messages) if m['role'] == 'user' and spoken(m))
         stop = 'end_turn'
         memory = 'memory' in last and ('Write the memory' in last or 'consolidate' in last)
+        seen['uncontexted'] = seen.get('uncontexted', 0) + (not memory and CONTEXT_SAYS not in json.dumps(messages))   # a chat request shows the context message, a memory's needn't
         if last.strip() and not memory:                             # a turn told to use tools forever goes on as its message folds away
             seen['forever'] = 'forever' in last
         if 'circles between calls' in asked:                       # by request: a loop, a call, two loops, an answer
@@ -192,7 +194,7 @@ class Mock(BaseHTTPRequestHandler):
             blocks = [{'type': 'thinking', 'thinking': 'Let me think about it.', 'signature': 'c2ln'}] * (seen['chat'] % 4 == 0) \
                 + [{'type': 'text', 'text': f'Reply {seen["chat"]}: ' + ' '.join(['words'] * 80)}]
         if 'wren-' in json.dumps(messages):   # the headed session's: what it starts with, and whether it folded
-            seen['heads'].append((memory, ' '.join(b.get('text', '') for b in messages[0]['content']), 'your own compressed memory' in json.dumps(messages)))
+            seen['heads'].append((memory, ' '.join(spoken(messages[0])), 'your own compressed memory' in json.dumps(messages)))
         cut = 'cut off once' in last and last not in seen['cut']
         seen['cut'] += [last] * cut
         held = memory and seen.get('held')                       # a memory's request waits where the test lets it go on: before its reply, and amid its reasoning
@@ -489,6 +491,7 @@ def say(port, name, text, answers=None) -> tuple[str, str, list[float]]:
 
 
 STAGES = ['prefill', 'thinking', 'generating']
+CONTEXT_SAYS = 'Current context (it replaces any earlier one):'   # how a context message starts (context.rs)
 
 
 def misreported(heard, layers):
@@ -601,8 +604,8 @@ def lifted(tls, ca) -> str:
         seen['forgetful'] = True                                         # for every memory it takes to fit
         chat(port, 'backlog', 12, 0, 20000)
         seen['forgetful'], before = False, call(port, '/api/s/backlog')['layers']
-        call(port, '/api/s/backlog/settings', {'window': 3000})
-        after = chat(port, 'backlog', 1, 12, 3000)['layers']
+        call(port, '/api/s/backlog/settings', {'window': LIFTED})
+        after = chat(port, 'backlog', 1, 12, LIFTED)['layers']
         if sum(before[1:]) or sum(after[1:]) <= 3:
             raise SystemExit(f'a turn that waited for its memories found layers {before} and left {after}')
         call(port, '/api/sessions', {'name': 'pondering'})               # a summarizer whose tokens run out while it thinks: the turn
@@ -618,22 +621,22 @@ def lifted(tls, ca) -> str:
                 raise
         seen['long-winded'] = False
         call(port, '/api/sessions', {'name': 'headed'})                  # its oldest messages kept raw (the head): every request, a reply's
-        call(port, '/api/s/headed/settings', {'window': 4000, 'fold_above': 3000, 'fold_to': 2400, 'config': {'head_window_tokens': 250}})   # or a memory's, starts with them
+        call(port, '/api/s/headed/settings', {'window': 5500, 'fold_above': 4500, 'fold_to': 3900, 'config': {'head_window_tokens': 250}})   # or a memory's, starts with them
         opening = 'You are Wren, a quiet lighthouse keeper who answers in short sentences. ' + ' '.join(['tide'] * 30)
         say(port, 'headed', opening)
         for t in range(30):
             say(port, 'headed', f'wren-{t}: ' + ' '.join(f'word{t % 7}' for _ in range(80)))
             settle(port, 'headed')
         heads = seen['heads']
-        if not any(memory for memory, _, _ in heads) or not any(folded for memory, _, folded in heads if not memory) or any(first != opening for _, first, _ in heads):
-            raise SystemExit(f'a session with a head made {len(heads)} requests, starting with {sorted({first[:30] for _, first, _ in heads})}')
+        if not any(memory for memory, _, _ in heads) or not any(folded for memory, _, folded in heads if not memory) or any(not first.startswith(opening) for _, first, _ in heads):   # its first message, which what comes after it from the user's side joins
+            raise SystemExit(f'a session with a head made {len(heads)} requests ({sum(m for m, _, _ in heads)} for memories, {sum(f for m, _, f in heads if not m)} folded), starting with {sorted({first[:30] for _, first, _ in heads})}')
         try:
             call(port, '/api/s/headed/settings', {'config': {'head_window_tokens': 500}})
             raise SystemExit('the head changed after a chunk had closed')
         except urllib.error.HTTPError as error:
             if error.code != 400 or 'head_window_tokens stays' not in json.loads(error.read())['error']:
                 raise SystemExit(f'a new head after a chunk had closed got {error.code}')
-        call(port, '/api/sessions', {'name': 'banded'})                  # a band in a big window: past fold_above it folds, down to fold_to
+        call(port, '/api/sessions', {'name': 'banded'})                  # a band in a big window: past fold_above it folds, down to fold_to (or under it)
         for wrong in ({'fold_above': 19500}, {'fold_above': 4000, 'fold_to': 4500}, {'fold_above': None}, {'fold_to': None}, {'config': {'target_chunk_tokens': 0}}):   # never blank
             try:
                 call(port, '/api/s/banded/settings', {'window': 20000, **wrong})
@@ -641,13 +644,13 @@ def lifted(tls, ca) -> str:
             except urllib.error.HTTPError as error:
                 if error.code != 400 or not re.search('fold_|a chunk', json.loads(error.read())['error']):
                     raise SystemExit(f'{wrong} got {error.code}')
-        band, asked = {'window': 20000, 'fold_above': 4000, 'fold_to': 2000, 'config': {'compression_max_tokens': 24000}}, len(seen['memory max'])   # memories of up to 24000 tokens, past the library's 16000
+        band, asked = {'window': 20000, 'fold_above': 5500, 'fold_to': 3500, 'config': {'compression_max_tokens': 24000}}, len(seen['memory max'])   # memories of up to 24000 tokens, past the library's 16000
         overhead, contexts = call(port, '/api/s/banded/settings', band)['overhead'], []   # the tools and system prompt
         for t in range(40):
             contexts.append(chat(port, 'banded', 1, t, 20000)['armed'])
         folds = [i for i in range(1, len(contexts)) if contexts[i] < contexts[i - 1]]
-        if max(contexts) > 4000 - overhead or not folds or any(contexts[i] > 2000 - overhead for i in folds) or len(folds) > len(contexts) // 4:
-            raise SystemExit(f'contexts in a band of 2000 to 4000 tokens of prompt: {contexts}, folding at {folds}')
+        if max(contexts) > 5500 - overhead or not folds or any(contexts[i] > 3500 - overhead for i in folds) or len(folds) > len(contexts) // 4:
+            raise SystemExit(f'contexts in a band of 3500 to 5500 tokens of prompt: {contexts}, folding at {folds}')
         layers = [call(port, f'/api/s/banded/layer/{n}?from=0') for n in range(len(call(port, '/api/s/banded')['layers']))]
         within = lambda b, a: layers[a[0]][a[1]]['first'] <= layers[b[0]][b[1]]['first'] and layers[b[0]][b[1]]['last'] <= layers[a[0]][a[1]]['last']
         unfolding = [f for f in seen['folds']['banded'].values() if any(b[0] < a[0] and within(b, a) for a in f['from'] for b in f['into'])]
@@ -660,7 +663,7 @@ def lifted(tls, ca) -> str:
         if set(seen['memory max'][:asked]) != {20000} or set(seen['memory max'][asked:]) != {24000}:   # a first run's 20000, then the session's own
             raise SystemExit(f'memory requests asked for {seen["memory max"][:asked][:4]}, then {seen["memory max"][asked:][:4]} tokens')
         return f'{len(lifts)} lifted merges (the first L{lifts[0][0]} of {lifts[0][1]}), layers {state["layers"]}, frontier {state["frontier"]}; ' \
-               f'a turn waited for {sum(after[1:])} memories; contexts in a band of 2000 to 4000 folded {len(folds)} times in 40 turns, and given room grew by {grown} in a turn, unfolding none'
+               f'a turn waited for {sum(after[1:])} memories; contexts in a band of 3500 to 5500 folded {len(folds)} times in 40 turns, and given room grew by {grown} in a turn, unfolding none'
     finally:
         app.terminate()
         mock.shutdown()
@@ -695,10 +698,10 @@ def streamed_large(tls, ca) -> str:
         if peaks[-1] - peaks[1] > 3 * size // 1024:
             raise SystemExit(f'peak memory grew from {peaks[1]} KB to {peaks[-1]} KB as contexts grew from {contexts[1]} KB to {contexts[-1]} KB')
         before = peak_from_now(app.pid)                                  # the listing's own peak, however high the turns' went
-        if len(call(port, '/api/s/large/messages')) != 24 or (listed := peak_kb(app.pid)) - before > 3 * size // 1024:
+        if len([m for m in call(port, '/api/s/large/messages') if m['participant'] != 'context']) != 24 or (listed := peak_kb(app.pid)) - before > 3 * size // 1024:
             raise SystemExit(f'listing the messages took the app from {before} KB to a peak of {listed} KB')
         say(port, 'large', 'p' * 1_500_000)                              # a paste past a megabyte
-        if len(call(port, '/api/s/large/messages?from=24')[0]['content'][0]['text']) != 1_500_000:
+        if len([m for m in call(port, '/api/s/large/messages?from=24') if m['participant'] == 'user'][0]['content'][0]['text']) != 1_500_000:
             raise SystemExit('a pasted message past a megabyte did not join the log whole')
         try:
             urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/api/s/large/say', data=b'{not JSON', headers={'x-connectome': '1'}), timeout=10)
@@ -731,7 +734,7 @@ def tooled(tls, ca, baseline) -> str:
     files, ones past what the API takes and ones out of the workspace; off, it isn't declared. ask_user's questions wait
     for the user's answers, which are their result, or their decline, never the allow list; with the
     session's questions off, it isn't declared."""
-    port, root, work, fake, window, mock_port = free_port(), tempfile.mkdtemp(), tempfile.mkdtemp(), str(HERE / 'fake_mcp.py'), 12000, free_port()
+    port, root, work, fake, window, mock_port = free_port(), tempfile.mkdtemp(), tempfile.mkdtemp(), str(HERE / 'fake_mcp.py'), 13500, free_port()   # every tool declared (context.rs)
     mock = serve(mock_port, tls)
     servers = {'first': {'command': sys.executable, 'args': [fake]}, 'second': {'command': sys.executable, 'args': [fake, '--shadow', '--wordy']},
                'broken': {'command': '/nonexistent/server'}}
@@ -792,10 +795,13 @@ def tooled(tls, ca, baseline) -> str:
         got = seen['results'][-1][0]
         if (got.get('content'), got.get('is_error')) != ('The user declined to answer the questions.', True) or 'ask_user' in call(port, '/api/s/asker')['tools']:
             raise SystemExit(f'ask_user, declined, gave {got}; the tools listed to always allow are {call(port, "/api/s/asker")["tools"]}')
-        call(port, '/api/s/asker/settings', {'questions': False})
-        say(port, 'asker', 'hello')
-        if 'ask_user' in seen['requests'][-1][1] or 'ask_user' not in seen['requests'][-3][1]:
-            raise SystemExit(f'with questions off the session declares {seen["requests"][-1][1]}')
+        call(port, '/api/s/asker/settings', {'questions': False})   # still declared, as every tool is (context.rs): a call fails, saying why
+        asked = len(seen['asked'])
+        say(port, 'asker', asking)
+        got, said = seen['results'][-1][0], [words(m) for m in call(port, '/api/s/asker/messages') if m['participant'] == 'context'][-1]
+        if (got.get('content'), got.get('is_error')) != ('the user has turned questions off', True) or len(seen['asked']) != asked or 'ask_user' not in seen['requests'][-1][1] \
+                or 'ask_user (the user has turned questions off)' not in said:
+            raise SystemExit(f'with questions off, ask_user gave {got}, the context message says {said!r}')
         allowed = json.loads(Path(root, 'tools', 'session_settings.json').read_text())['allow']
         if allowed != ['picture'] or call(port, '/api/s/tools')['settings']['allow'] != ['picture'] or call(port, '/api/s/bare')['settings']['allow']:
             raise SystemExit(f'always allowed: {allowed}, in the session only')
@@ -879,10 +885,12 @@ def tooled(tls, ca, baseline) -> str:
             outcomes = [(got[str(k)]['content'], got[str(k)].get('is_error', False)) for k in range(len(reads))]
             if outcomes != expected or call(port, '/api/s/seeing')['tools'][:3] != ['bash', 'edit', 'read_image']:
                 raise SystemExit(f'read_image{" in the sandbox" if sandboxed else ""}: {str(outcomes)[:600]}; the tools {call(port, "/api/s/seeing")["tools"]}')
-        call(port, '/api/s/seeing/settings', {'images': False})
-        say(port, 'seeing', 'hello')
-        if 'read_image' in seen['requests'][-1][1] or 'read_image' not in seen['requests'][-2][1] or 'read_image' in call(port, '/api/s/tools')['tools']:
-            raise SystemExit(f'with images off the session declares {seen["requests"][-1][1]}; the tools session, never on, has {call(port, "/api/s/tools")["tools"]}')
+        call(port, '/api/s/seeing/settings', {'images': False})          # still declared, as every tool is (context.rs): a call fails, saying why
+        say(port, 'seeing', 'call ' + json.dumps([['read_image', {'path': reads[0]}]]))
+        got = seen['results'][-1][0]
+        if (got.get('content'), got.get('is_error')) != ('the user has turned images off', True) or 'read_image' not in seen['requests'][-1][1] \
+                or 'read_image' in call(port, '/api/s/seeing')['tools'] or 'read_image' in call(port, '/api/s/tools')['tools']:
+            raise SystemExit(f'with images off read_image gave {got}; the tools that ask: {call(port, "/api/s/seeing")["tools"]}, and the tools session\'s, never on, {call(port, "/api/s/tools")["tools"]}')
         got = results('call [["hang", {}], ["picture", {}]]', asked=['hang'])
         if got['0']['content'] != 'MCP server first: tools/call timed out after 1 s' or got['1'].get('is_error'):
             raise SystemExit(f'a call past its timeout, then another of the same server: {got}')
@@ -1100,7 +1108,7 @@ def accompanied(tls, ca) -> str:
     app = launch(root, port, ca)
     configure(root, f'https://localhost:{mock_port}', 12000, 2381, 595.25)
     quiet = lambda *names: calm(port, *names)
-    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages')]
+    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages') if m['participant'] != 'context']   # context messages aside
     try:
         call(port, '/api/sessions', {'name': 'pair', 'workspace': work})
         say(port, 'pair', 'echo echo echo call [["finish", {}]]')
@@ -1110,7 +1118,7 @@ def accompanied(tls, ca) -> str:
         quiet('pair', 'pal')
         finish = 'call [["finish", {}]]'
         reply = lambda text: text.startswith('Reply ')
-        pair, pal = log('pair'), log('pal')
+        pair, pal = [m for m in log('pair') if m[0] != 'context'], [m for m in log('pal') if m[0] != 'context']   # their context messages aside
         if pair[:4] != [('user', 'echo echo echo ' + finish), ('assistant', 'echo echo ' + finish), ('pal', 'pal ended its turn:\n\necho ' + finish), ('assistant', finish)] \
                 or [p for p, _ in pair[4:]] != ['pal', 'assistant'] or not pair[4][1].startswith('pal ended its turn:\n\nReply ') or not reply(pair[5][1]):
             raise SystemExit(f'the session heard its companion as {pair}')
@@ -1121,9 +1129,11 @@ def accompanied(tls, ca) -> str:
         if (own.get('companion'), own.get('auto'), its.get('accompanies'), its.get('auto'), its['workspace']) != ('pal', None, 'pair', None, None) \
                 or (its['provider'], its['model']) != (own['provider'], own['model']) or 'Count the bees.' not in its['system']:
             raise SystemExit(f'after finish the session has {own}, its companion {its}')
-        declared = {('pal' if 'Count the bees.' in system else 'pair', tuple(t for t in tools if t in ('message', 'finish'))) for system, tools in seen['requests'][before:]}
-        if declared != {('pal', ('message', 'finish')), ('pair', ('message',))}:
-            raise SystemExit(f'the requests declared {declared}: {len(seen["requests"])} requests, {before} before the companion, the last {seen["requests"][-3:]}')
+        declared = {('pal' if 'Count the bees.' in system else 'pair', tuple(t for t in tools if t in ('message', 'finish'))) for system, tools in seen['requests']}
+        partners = [[words(m) for m in call(port, f'/api/s/{name}/messages') if m['participant'] == 'context'][-1] for name in ('pair', 'pal')]
+        if declared != {('pal', ('message', 'finish')), ('pair', ('message', 'finish'))} or 'Your partner is pal, your companion' not in partners[0] \
+                or 'Your partner is pair, the AI doing the work' not in partners[1] or 'finish (only a companion turns Auto off)' not in partners[0]:   # every tool, from the first request
+            raise SystemExit(f'the requests declared {declared}, the context messages said {partners}')
         if {s['name']: (s['companion'], s['accompanies']) for s in call(port, '/api/sessions')} != {'pair': ('pal', None), 'pal': (None, 'pair')}:
             raise SystemExit(f'the sessions listed as {call(port, "/api/sessions")}')
         say(port, 'pair', 'call ' + json.dumps([['message', {'text': 'echo the answer', 'wait': True}]]))   # Auto off
@@ -1311,7 +1321,7 @@ def circled(port, root):
     """A reply whose reasoning goes round in circles stops once it repeats a stretch of itself, and its
     turn goes on from it by itself, its reasoning carried back; replies that go round each time end
     their turn at the third."""
-    log = lambda name='circles': [json.loads(line) for line in Path(root, name, 'messages.jsonl').read_text().splitlines()]
+    log = lambda name='circles': [m for line in Path(root, name, 'messages.jsonl').read_text().splitlines() if (m := json.loads(line))['participant'] != 'context']   # context messages aside
     circle = lambda m: [b['type'] for b in m['content']] == ['thinking'] and 2000 <= len(m['content'][0]['thinking'].encode()) < len((CIRCLE * 6).encode()) \
         and m['content'][0]['thinking'] == (CIRCLE * 6)[:len(m['content'][0]['thinking'])]   # stopped once round, as far as it came
     call(port, '/api/sessions', {'name': 'circles'})
@@ -1377,7 +1387,7 @@ def spliced(tls, ca) -> str:
             say(port, name, f'Message {said}: ' + ' '.join(f'word{said}x{i}' for i in range(80)))   # a turn that fails fails the part
             settle(port, name)
     try:
-        configure(root, f'https://localhost:{mock_port}/v1', 4000, 400, 200)   # its splices go to /kv/splice
+        configure(root, f'https://localhost:{mock_port}/v1', 5800, 400, 200)   # its splices go to /kv/splice
         everything = json.loads(Path(root, 'settings.json').read_text())
         everything['presets']['default']['questions'] = False
         everything['providers']['default']['splice'] = True                 # as the provider's tick was saved before sessions had theirs
@@ -1399,7 +1409,7 @@ def spliced(tls, ca) -> str:
             for question, answer in zip(r['messages'], r['messages'][1:]):
                 for b in question['content']:
                     if b['type'] == 'text' and (asked := asks.fullmatch(b['text'])):
-                        said = '\n'.join(a['text'] for a in answer['content'] if a['type'] == 'text').strip()
+                        said = next(a['text'] for a in answer['content'] if a['type'] == 'text').strip()   # its first: a chunk's assistant message may follow in the same message
                         (members if into and int(asked[1]) < int(into[1]) else kept).append(said)
             return kept, members
 
@@ -1436,8 +1446,9 @@ def spliced(tls, ca) -> str:
                         raise SystemExit(f'a piece starts at {piece["anchor"][:40]!r}, in the request {len(everywhere)} times')
                 if not memory(request) and (not any('reply' in s for s in sources) or any('reply' in sources[p['src']] and p['anchor'] in json.dumps(main) for p in pieces)):
                     raise SystemExit('a fold\'s splice copies no memory, or one the last request showed')
-                changed = next(k for k, m in enumerate(request['messages']) if k >= len(main['messages']) or unmarked(m) != unmarked(main['messages'][k]))
-                after = [text.strip() for text in texts({'messages': request['messages'][changed:]})]
+                mine, before = texts(request), texts(main)               # where they first differ, a text at a time, as the app finds it
+                changed = next((k for k in range(len(mine)) if k >= len(before) or mine[k] != before[k]), len(mine))
+                after = [text.strip() for text in mine[changed:]]
                 if not memory(request) and (missing := {text for text in after if (text in json.dumps(main) or text.startswith('I remember')) and texts(request).count(text) == 1} - {p['anchor'] for p in pieces}):
                     raise SystemExit(f'a fold\'s splice copies none of {sorted(missing)[0][:40]!r} and {len(missing) - 1} more of its new memories and the texts the last request had')
                 if memory(request):
@@ -1471,7 +1482,7 @@ def spliced(tls, ca) -> str:
         turns(3, 30)
         imaged = lambda r: '"type": "image"' in json.dumps(r)
         if not any(kind == 'messages' and imaged(r) for kind, r in wire[imaging:]) or any(kind == 'splice' and imaged(s) for kind, s in wire):
-            raise SystemExit('no request sent an image, or a splice had one')
+            raise SystemExit(f'no request sent an image, or a splice had one; read_image gave {str(seen["results"][-4:])[:400]}')
         call(port, '/api/s/spliced/settings', {'splice': False})
         ticked_off = len(wire)
         turns(6, 40)
@@ -1517,9 +1528,9 @@ def queued(tls, ca) -> str:
                     break
         told, state = call(port, '/api/s/waiting/messages?from=0'), call(port, '/api/s/waiting')
         kinds = [(m['participant'], [b['type'] for b in m['content'] if b['type'] != 'thinking']) for m in told]
-        if kinds != [('user', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
-                or [words(m) for m in told[3:5]] != texts or not words(told[5]).startswith('Reply') or state['queued'] or state['running'] \
-                or {'logged': 5} not in heard or heard.index({'logged': 5}) > next(i for i, e in enumerate(heard) if 'text' in e and i > heard.index({'logged': 3})):   # told before the reply to them streams
+        if kinds != [('user', ['text']), ('context', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
+                or [words(m) for m in told[4:6]] != texts or not words(told[6]).startswith('Reply') or state['queued'] or state['running'] \
+                or {'logged': 6} not in heard or heard.index({'logged': 6}) > next(i for i, e in enumerate(heard) if 'text' in e and i > heard.index({'logged': 4})):   # told before the reply to them streams
             raise SystemExit(f'messages queued while a call waited joined the log as {[(m["participant"], words(m)[:24]) for m in told]}, the queue {state["queued"]}')
         return 'messages queued while a call waited joined its turn after the result'
     finally:
@@ -1622,6 +1633,8 @@ def chatted(turns, tls, ca, baseline) -> str:
             raise SystemExit('no reply streamed its reasoning')
         if not seen['forming']:
             raise SystemExit('the page never saw memories forming')
+        if seen.get('uncontexted'):                                     # its context message, sent again once a memory took the last
+            raise SystemExit(f'{seen["uncontexted"]} chat requests showed no context message')
         heard = seen.get('memories heard', {}).get('main', [])
         if why := misreported(heard, layers):
             raise SystemExit(why)
@@ -1784,7 +1797,7 @@ def chatted(turns, tls, ca, baseline) -> str:
         say(port, 'cut', 'fail once, then answer')
         retries, logged = seen['retries'][before:], call(port, '/api/s/cut/messages')
         if [(r['n'], r['of']) for r in retries] != [(1, 5)] or 'Overloaded' not in retries[0]['why'] \
-                or [m['participant'] for m in logged] != ['user', 'assistant'] * 2 or not all(words(m).startswith('Reply ') for m in logged[1::2]) or time.monotonic() - started < 0.5:
+                or [m['participant'] for m in logged] != ['user', 'context', 'assistant', 'user', 'assistant'] or not all(words(m).startswith('Reply ') for m in logged[2::2]) or time.monotonic() - started < 0.5:
             raise SystemExit(f'cut off, then tried again: the page heard {retries}, the log holds {[(m["participant"], words(m)[:20]) for m in logged]}')
         call(port, '/api/sessions', {'name': 'mended'})
         say(port, 'mended', 'a first message')
@@ -1799,7 +1812,7 @@ def chatted(turns, tls, ca, baseline) -> str:
                 raise
         log.write_bytes(kept)                                           # mended, the session's thread goes on
         say(port, 'mended', 'after the mend')
-        told = [(m['participant'], words(m)[:16]) for m in call(port, '/api/s/story/messages')]
+        told = [(m['participant'], words(m)[:16]) for m in call(port, '/api/s/story/messages') if m['participant'] != 'context']
         if told[:4] != [('user', 'tell me a long s'), ('assistant', 'Once upon a time'), ('assistant', ' and so the stor'), ('user', 'refuse once plea')] \
                 or told[4:] != [('assistant', told[4][1])] or not told[4][1].startswith('Reply') or seen['prefills'] != 1:
             raise SystemExit(f'continuing: the log holds {told}, {seen["prefills"]} requests went on from a reply')
@@ -1840,7 +1853,7 @@ def channeled(tls, ca) -> str:
     mock = serve(mock_port, tls)
     app = launch(root, port, ca)
     configure(root, f'https://localhost:{mock_port}', 12000, 2381, 595.25)
-    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages')]
+    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages') if m['participant'] != 'context']   # context messages aside
     results = lambda name, since=0: [(b['content'], b.get('isError', False)) for m in call(port, f'/api/s/{name}/messages')[since:] for b in m['content'] if b['type'] == 'tool_result']
     posts = lambda: [(p['from'], p['text']) for p in call(port, '/api/c/lounge/posts')]
     members = lambda: {m['name']: m['inputs'] for c in call(port, '/api/channels') if c['name'] == 'lounge' for m in c['members']}
@@ -1951,7 +1964,7 @@ def boarded(tls, ca) -> str:
     everything['sandbox']['rw'] = []                                   # /tmp, where root and the board are, out of reach but for the binding
     Path(root, 'settings.json').write_text(json.dumps(everything))
     folder = Path(root, '.boards', 'sprint')
-    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages')]
+    log = lambda name: [(m['participant'], words(m)) for m in call(port, f'/api/s/{name}/messages') if m['participant'] != 'context']   # context messages aside
     notes = lambda name: [text for who, text in log(name) if who == 'board:sprint']
     results = lambda name, since: [(b['content'], b.get('isError', False)) for m in call(port, f'/api/s/{name}/messages')[since:] for b in m['content'] if b['type'] == 'tool_result']
     view = lambda: call(port, '/api/b/sprint')
@@ -1987,8 +2000,9 @@ def boarded(tls, ca) -> str:
         task = f'{folder}/todo/1-count-the-bees.md'                    # ann makes a task for bob with bash, in the sandbox
         say(port, 'ann', bash(f"printf -- '---\\ntitle: Count the bees\\nowner: bob\\n---\\nAll of them.\\n\\n## Comments\\n' > {task}"))
         calm(port, 'ann', 'bob')
-        if not any(f'You\'re on the kanban board sprint (at {folder})' in system for system, _ in seen['requests']):
-            raise SystemExit('no request\'s system prompt said where the board is')
+        said = [words(m) for m in call(port, '/api/s/ann/messages') if m['participant'] == 'context']
+        if not any(f'You\'re on the kanban board sprint (at {folder})' in text and '"- **ann**: …"' in text for text in said) or any('kanban' in system for system, _ in seen['requests']):
+            raise SystemExit(f'ann\'s context messages said {said}; a system prompt told of a board')
         handed = f'On board sprint, ann handed you the new task "Count the bees" (todo/1-count-the-bees.md).\n\n{reminder("bob")}'
         if notes('bob') != [handed] or notes('ann'):
             raise SystemExit(f'bob was told {notes("bob")}, ann {notes("ann")}; the board has {view()}')
@@ -2632,11 +2646,56 @@ def progressed(tls, ca) -> str:
         starts = [m['k'] for m in heard if m['stage'] == 'prefill']   # a request tried again starts in prefill again
         if why := misreported(heard, layers):
             raise SystemExit(why)
-        if starts != [1, 2, 2] or not any(m['stage'] == 'generating' for m in later) or len(layers[1]) != 2 or {m['of'] for m in heard} != {len(layers[0])}:   # every chunk's: the context can't fold without them, so none is held back
+        formed = sum(len(layer) for layer in layers[1:])
+        if starts[:3] != [1, 2, 2] or starts[2:] != list(range(2, formed + 1)) or not any(m['stage'] == 'generating' for m in later) \
+                or any(m['of'] != max(m['k'], len(layers[0])) for m in heard):   # every chunk's L1 (the context can't fold without them, so none is held back), then each merge
             raise SystemExit(f'the job\'s memories started as {starts}, of {sorted({m["of"] for m in heard})}, {len(layers[1])} formed of {len(layers[0])} chunks; the page that came in heard {later[-1:]} after')
-        return f'2 memories of {prefill["of"]} due heard in {len(heard)} updates, the second tried again, and by pages that came in during the first\'s prefill and reasoning'
+        return f'{formed} memories, {prefill["of"]} due at first, heard in {len(heard)} updates, the second tried again, and by pages that came in during the first\'s prefill and reasoning'
     finally:
         seen['held'], seen['memory fails once'] = None, False
+        app.terminate()
+        mock.shutdown()
+
+
+def contexted(tls, ca) -> str:
+    """A session's prompt, its system prompt and every tool's definition, as its first request sent it, in
+    every request after (a fork's too), however its settings change; the session's name in none of it;
+    what changes, and who it is, in its context message instead: the system prompt it now has, its
+    workspace, the tools it can't use, and for a fork, what it was forked from."""
+    port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
+    mock = serve(mock_port, tls)
+    app = launch(root, port, ca)
+    seen['wire'] = []
+    said = lambda name: [words(m) for m in call(port, f'/api/s/{name}/messages') if m['participant'] == 'context']
+    sent = lambda: [(r.get('system'), json.dumps(r.get('tools'))) for kind, r in seen['wire'] if kind == 'messages' and CONTEXT_SAYS in json.dumps(r['messages'])]
+    try:
+        configure(root, f'https://localhost:{mock_port}/v1', 20000, 4000, 1000)
+        call(port, '/api/sessions', {'name': 'wren-alpha'})
+        call(port, '/api/s/wren-alpha/settings', {'system': 'Keep the light.'})
+        say(port, 'wren-alpha', 'Message 0: the first night')
+        first = said('wren-alpha')
+        call(port, '/api/s/wren-alpha/settings', {'system': 'Keep the light, and log the ships.', 'workspace': work, 'images': True})
+        say(port, 'wren-alpha', 'Message 1: ships at dusk')
+        changed = said('wren-alpha')
+        at = call(port, '/api/s/wren-alpha')['messages'] - 1
+        call(port, '/api/s/wren-alpha/fork', {'at': at, 'name': 'wren-beta'})
+        say(port, 'wren-beta', 'Message 2: a fork of the night')
+        forked, prompts = said('wren-beta'), set(sent())
+        tools = json.loads(next(iter(prompts))[1]) if prompts else []
+        names = {t['name'] for t in tools}
+        if len(prompts) != 1 or next(iter(prompts))[0] != 'Keep the light.' or 'wren' in json.dumps(list(prompts)) \
+                or not {'bash', 'edit', 'read_image', 'web_search', 'message', 'finish', 'message_channel', 'ask_user'} <= names:
+            raise SystemExit(f'the requests carried {len(prompts)} prompts: {str(prompts)[:600]}')
+        if len(first) != 1 or 'You are the session wren-alpha.' not in first[0] or 'read_image (the user has turned images off)' not in first[0] or 'You have no workspace' not in first[0] \
+                or 'system prompt' in first[0]:
+            raise SystemExit(f'the first context message said {first}')
+        if len(changed) != 2 or 'The user has changed your system prompt. It now reads:\n\nKeep the light, and log the ships.' not in changed[1] \
+                or f'Your workspace is {work}: bash, edit and read_image work there' not in changed[1] or 'read_image (' in changed[1]:
+            raise SystemExit(f'after the settings changed, the context messages said {changed}')
+        if forked[-1:] == changed[-1:] or f'You are the session wren-beta, a fork of wren-alpha from its message {at}.' not in forked[-1] or 'log the ships' not in forked[-1]:
+            raise SystemExit(f'the fork\'s context messages said {forked}')
+        return f'a session\'s prompt kept through a new system prompt, a workspace, images and a fork, its {len(names)} tools declared from the first; {len(changed)} context messages, and its fork\'s'
+    finally:
         app.terminate()
         mock.shutdown()
 
@@ -2669,7 +2728,7 @@ def main(turns=60):
              'companion': lambda: accompanied((cert, key), ca), 'lifted': lambda: lifted((cert, key), ca), 'channels': lambda: channeled((cert, key), ca),
              'boards': lambda: boarded((cert, key), ca), 'gateway': lambda: gatewayed((cert, key), ca),
              'claude': lambda: clauded((cert, key), ca), 'fold': lambda: folded((cert, key), ca), 'spliced': lambda: spliced((cert, key), ca),
-             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca)}
+             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca)}
     running = [forked.Process(target=part, args=(name, run, done)) for name, run in parts.items()]
     summaries, totals, failure = {}, {'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0}, None
     try:
@@ -2694,7 +2753,7 @@ def main(turns=60):
         print(failure)
         return 1
     print(f'{totals["chat"]} chat turns and {totals["memory"]} memory requests; {summaries["chat"]}; {totals["bytes"] // 1024} KB of requests streamed '
-          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}')
+          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}')
     return 0
 
 

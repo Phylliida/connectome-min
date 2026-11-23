@@ -1,11 +1,13 @@
 //! The ask_user tool: the model asks the user up to four questions, each with options to pick (one, or
 //! several), and the user answers in the page, with an answer of their own and notes if they like, on
-//! the card Claude Code's questions (AskUserQuestion, claude.rs) have too, whose input this takes. A
-//! session has it while its settings' `questions` is on. Its calls don't run here: the session's thread
-//! asks the pages (work.rs), however the session allows tools, since only the user can answer, and the
-//! result is what the user answered (`told`), or that they declined.
+//! the card Claude Code's questions (AskUserQuestion, claude.rs) have too, whose input this takes.
+//! Every session declares it (context.rs). While its settings' `questions` is on, its calls don't run
+//! here: the session's thread asks the pages (work.rs), however the session allows tools, since only
+//! the user can answer, and the result is what the user answered (`told`), or that they declined;
+//! while it's off, a call fails, saying so.
 
 use super::{Tool, Toolbox};
+use crate::context;
 use connectome::{json::Value, obj};
 
 pub const NAME: &str = "ask_user";
@@ -32,8 +34,8 @@ pub fn tool() -> Toolbox {
         Use it when you need their decision or something only they know. The call waits for their answers, which are its result.";
     let input_schema = obj! {"type" => "object", "required" => vec!["questions"], "properties" => obj! {"questions" => obj! {"type" => "array", "items" => question, "minItems" => 1, "maxItems" => 4}}};
     let definition = obj! {"name" => NAME, "description" => description, "input_schema" => input_schema};
-    // asks: false, so no chip in the page's tools: its questions always go to the user (work.rs), never to the allow list
-    Toolbox(vec![Tool { definition, asks: false, run: Box::new(|_, _| Err("ask_user's questions are the user's to answer".into())) }])
+    // asks: false, so no chip in the page's tools: its questions always go to the user (work.rs), never to the allow list; it runs only while questions are off
+    Toolbox(vec![Tool { definition, asks: false, run: Box::new(|_, _| Err(context::QUESTIONS_OFF.into())) }])
 }
 
 /// What the user `given` the questions ({answers, annotations}, by question), as the model hears it:

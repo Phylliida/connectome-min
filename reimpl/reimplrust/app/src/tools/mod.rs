@@ -68,12 +68,10 @@ impl Add for Toolbox {
     }
 }
 
-/// A tool where it can't run, declared all the same, so that a session whose history calls it still
-/// declares it (as the Messages API requires, and so a call comes back as one, not as text): what it
-/// `does`, but not here, and why; each call fails at once, saying `why`, without asking.
-pub fn unavailable(name: &str, does: &str, why: &'static str) -> Toolbox {
-    let definition = obj! {"name" => name, "description" => format!("{does}, but not in this session: {why}."), "input_schema" => obj! {"type" => "object"}};
-    Toolbox(vec![Tool { definition, asks: false, run: Box::new(move |_, _| Err(why.into())) }])
+/// A tool where it can't run now, declared as it is where it can (a session's requests declare the
+/// tools of its first, context.rs): each call fails at once, saying `why`, without asking.
+pub fn unavailable(definition: Value, why: String) -> Toolbox {
+    Toolbox(vec![Tool { definition, asks: false, run: Box::new(move |_, _| Err(why.as_str().into())) }])
 }
 
 /// A call's result as the library logs it: {type, toolUseId, content, isError?}.

@@ -1,0 +1,92 @@
+//! What a session's requests carry besides its log, kept as its first request sent it, and what has
+//! changed since, which the model hears in the log instead. A session's prompt, its system prompt and
+//! its tools' definitions, is recorded in its log `prompt` as its first request sends it, and every
+//! request after, memory requests too, sends that, so no change of settings has a provider read the
+//! conversation again; a fork starts with its parent's. Every tool is declared from the first request,
+//! each the same in every session (no workspace, partner or channel in its description): one that can't
+//! run now fails, saying why. What is true of the session now and isn't in its prompt (its name, where
+//! it was forked from, its workspace and sandbox, its boards, channels and partner, the tools it can't
+//! use, a system prompt the user changed) is the context message (`said`): a message of the participant
+//! `context` in the log, appended as a turn or a step starts when it says what the last didn't, or once
+//! the last is no longer in the context raw (a memory took it). A tool the server has that the prompt
+//! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
+//! no longer has stays declared, and a call to it fails, saying why.
+
+use crate::{boards, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
+use connectome::{json::{Json, Value}, obj, store::Session};
+use itertools::Itertools;
+use std::path::Path;
+
+/// The participant of the context message.
+pub const CONTEXT: &str = "context";
+
+/// Why a declared tool doesn't run now, as its calls fail and the context message lists it.
+pub const IMAGES_OFF: &str = "the user has turned images off";
+pub const QUESTIONS_OFF: &str = "the user has turned questions off";
+pub const NO_PARTNER: &str = "you have no partner";
+pub const NOT_COMPANION: &str = "only a companion turns Auto off";
+pub const NO_SEARCH: &str = "no search server is set";
+const NO_CHANNEL: &str = "you're in no channel";
+const GONE: &str = "the server no longer has it";
+
+/// The prompt a session's requests carry, {system, tools}: as recorded, or, before its first request,
+/// what that records: its `system` prompt and the definitions of its `tools`.
+pub fn prompt(s: &Session, system: Option<&str>, tools: &Toolbox) -> Value {
+    s.last("prompt").unwrap_or_else(|| obj! {"system" => system, "tools" => tools.definitions()})
+}
+
+/// The tools `prompt` declares that the server no longer has (`tools` are those it has), each failing,
+/// saying so.
+pub fn gone(prompt: &Value, tools: &Toolbox) -> Toolbox {
+    let have = tools.names();
+    let missing = prompt["tools"].arr().iter().filter(|d| !have.contains(&d["name"].as_str().unwrap_or("")));
+    Toolbox(missing.flat_map(|d| tools::unavailable(d.clone(), GONE.into()).0).collect())
+}
+
+/// The context message for session `name` now: what it is and has that its `prompt` doesn't say, from
+/// its `settings`, the `sandbox` its commands run in, if any, the `boards` it's on, whether the server
+/// has a search server (`searching`), and the `tools` the server has.
+#[allow(clippy::too_many_arguments)]
+pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sandbox: Option<&Sandbox>, boards: &[String], searching: bool, tools: &Toolbox, prompt: &Value) -> String {
+    let parent = s.fork["parent"].as_str().map(|path| Path::new(path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+    let forked = parent.map_or(String::new(), |parent| format!(", a fork of {parent} from its message {}", s.fork["at"]));
+    let mut lines = vec![format!("You are the session {name}{forked}.")];
+    let reaching = if settings.images { "bash, edit and read_image" } else { "bash and edit" };
+    lines.push(match (&settings.workspace, sandbox) {
+        (None, _) => format!("You have no workspace: {reaching} fail until the user gives you one."),
+        (Some(dir), None) => format!("Your workspace is {}: {reaching} work there.", dir.display()),
+        (Some(dir), Some(b)) => format!("Your workspace is {}: {reaching} work there, in a sandbox: outside it they can write only {:?} and read {:?}{}.",
+            dir.display(), b.rw, b.ro, if b.network { "" } else { ", and have no network" }),
+    });
+    lines.extend(boards::note(app, boards, name));
+    if !settings.channels.is_empty() {
+        let limit = |n: Option<u64>| n.map_or(String::new(), |n| format!(" (at most {n} posts a day)"));
+        let listening: Vec<String> = settings.channels.iter().filter(|(_, m)| m.inputs).map(|(c, _)| format!("#{c}")).collect();
+        let heard = if listening.is_empty() { String::new() } else { format!(", and posts in {} come to you as messages", listening.join(", ")) };
+        lines.push(format!("You're in the channels {}: message_channel posts there{heard}.", settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m.limit()))).join(", ")));
+    }
+    match (&settings.companion, &settings.accompanies) {
+        (Some(companion), _) => lines.push(format!("Your partner is {companion}, your companion on this work: another AI, in a session of its own, which keeps the user's goal \
+            for it in mind; talk to it as a collaborator. The message tool reaches it.")),
+        (None, Some(worker)) => lines.push(format!("Your partner is {worker}, the AI doing the work toward the goal you share, in a session of its own. The message \
+            tool reaches it; finish turns Auto off.")),
+        (None, None) => {}
+    }
+    let partnered = settings.partner().is_some();
+    let have = tools.names();
+    let mut off: Vec<String> = [(!settings.images, "read_image", IMAGES_OFF), (!settings.questions, "ask_user", QUESTIONS_OFF), (!partnered, "message and finish", NO_PARTNER),
+        (partnered && settings.accompanies.is_none(), "finish", NOT_COMPANION), (settings.channels.is_empty(), "message_channel", NO_CHANNEL), (!searching, "web_search", NO_SEARCH)]
+        .into_iter().filter(|&(on, ..)| on).map(|(_, tool, why)| format!("{tool} ({why})")).collect();
+    off.extend(prompt["tools"].arr().iter().filter_map(|d| d["name"].as_str()).filter(|n| !have.contains(n)).map(|n| format!("{n} ({GONE})")));
+    if !off.is_empty() {
+        lines.push(format!("Tools you can't use now: {}.", off.join(", ")));
+    }
+    let system = settings.system.as_deref().filter(|s| !s.is_empty());
+    match (system, prompt["system"].as_str()) {
+        (Some(now), Some(first)) if now == first => {}
+        (None, None) => {}
+        (Some(now), _) => lines.push(format!("The user has changed your system prompt. It now reads:\n\n{now}")),
+        (None, Some(_)) => lines.push("The user has removed your system prompt: disregard it.".into()),
+    }
+    format!("Current context (it replaces any earlier one):\n\n{}", lines.join("\n\n"))
+}

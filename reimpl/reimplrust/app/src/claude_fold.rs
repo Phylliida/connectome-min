@@ -17,7 +17,7 @@
 //! with what goes before it now, so it stays until the next change. Before any memory, a request goes
 //! as it came.
 
-use crate::{llm, work::{Setup, Worker}};
+use crate::{costs, hub::Event, llm, work::{Setup, Worker}};
 use connectome::{blocks::{density_tokens, At}, emit::{located, Reader}, js::digest, json::{self, Json, Value}, obj, turns::Turn};
 
 impl Worker<'_> {
@@ -40,6 +40,7 @@ impl Worker<'_> {
         // 1) the context, folding past fold_above at a turn's start, and mid-turn only once it wouldn't fit
         let fold_above = if starts_turn(messages) { setup.settings.fold_above } else { f64::INFINITY };
         let turns = self.compile(&setup, reported, fold_above)?;
+        if let Some(fold) = costs::fold(&self.s) { self.event(Event::Fold(fold)) }
         // 2) the part of it up to its last memory, and where Claude Code's messages take up the log after it
         let remembered = |t: &Turn| t.content.iter().any(|b| matches!(&b.at, At::Disk(file, ..) if file.starts_with("layer")));
         let (ahead, cut) = match turns.iter().rposition(remembered) {

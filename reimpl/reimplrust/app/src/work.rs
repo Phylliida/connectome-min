@@ -11,7 +11,7 @@
 //! hub what the pages following the job see (Msg). The user can stop a turn: it ends where it is
 //! (Worker::stopped). A Claude Code session's turn is Claude Code's instead (claude.rs).
 
-use crate::{api::brief, boards, channels, claude, claude_memory::Remembering, companion::{self, Heard, How}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
+use crate::{api::brief, boards, channels, claude, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
 use connectome::{blocks::{density_tokens, raw_tokens, At}, config::Config, drive::{append, current, drive}, emit::{answer, select, Fit, Reader, Refusal}, json::{self, sparse, Json, Value}, obj};
 use connectome::{memory::{l1s_due, stalled, Host, Request, INTERRUPTED}, planner::Node, store::Session, turns::Turn};
 use serde::Serialize;
@@ -64,21 +64,25 @@ fn looping(reasoning: &str) -> bool {
 }
 
 /// What a session's step runs with: its settings, the boards it's on, the model client and tools they
-/// give, the tools' definitions, the system prompt (the session's, then what boards::note says of its
-/// boards), and the tokens that and the definitions take, which every request carries.
+/// give, the prompt its requests carry ({system, tools}: as its log records it, or as its first request
+/// will, context.rs) and the tools' definitions and system prompt in it, the tokens those take, which
+/// every request carries, and the context message as it reads now.
 pub struct Setup {
     pub settings: SessionSettings,
     pub boards: Vec<String>,
     llm: Llm,
     pub tools: Toolbox,
+    prompt: Value,
     definitions: Option<Value>,
     system: Option<String>,
     pub overhead: f64,
+    context: String,
 }
 
 impl Setup {
     /// What a session's step runs with, from the settings as they are now. The boards it's on are bound
-    /// into its sandbox, read-write, and its edit tool reaches them.
+    /// into its sandbox, read-write, and its edit tool reaches them. Every tool is declared, one that
+    /// can't run now failing, saying why (context.rs).
     pub fn new(app: &App, name: &str) -> Result<Setup, String> {
         let (all, settings) = (app.settings()?, app.profile(name)?);
         let p = all.providers.get(&settings.provider).ok_or_else(|| format!("no provider {} in settings.json", settings.provider))?;
@@ -87,12 +91,14 @@ impl Setup {
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let mut sandbox = all.sandbox;
         sandbox.rw.extend(reach.iter().map(|p| p.to_string_lossy().into_owned()));
-        let tools = toolbox(app, settings.workspace.as_deref(), settings.sandbox.then_some(sandbox), settings.images, all.search.as_deref(), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name, &settings)
-            + if settings.questions { ask::tool() } else { Toolbox::default() };
-        let definitions = tools.definitions();
-        let parts: Vec<String> = [settings.system.clone().filter(|s| !s.is_empty()), boards::note(app, &boards, name)].into_iter().flatten().collect();
-        let system = Some(parts.join("\n\n")).filter(|s| !s.is_empty());
-        Ok(Setup { overhead: overhead(system.as_deref(), &definitions), system, boards, settings, llm, tools, definitions })
+        let sandbox = settings.sandbox.then_some(sandbox);
+        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, all.search.as_deref(), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
+        let s = app.session(name);
+        let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
+        let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);
+        let gone = context::gone(&prompt, &tools);
+        let (system, definitions) = (prompt["system"].as_str().map(str::to_string), Some(prompt["tools"].clone()).filter(Value::is_array));
+        Ok(Setup { overhead: overhead(system.as_deref(), &definitions), system, boards, settings, llm, tools: tools + gone, prompt, definitions, context })
     }
 }
 
@@ -237,7 +243,7 @@ pub struct Sent { head: Value, turns: Vec<Turn> }
 /// What a splice before a request came to, for the costs log: the pieces given and placed, and the
 /// server's counts of the tokens built, or why it failed (the request goes all the same: so too when
 /// a source has images, which the server refuses); None on a provider that doesn't splice, for a
-/// request with images, which the server can't splice, or one with no pieces. The request is `head`'s
+/// request with images, which the server can't splice (nor a source with them), or one with no pieces. The request is `head`'s
 /// fields and `turns`; its pieces come from turn `from` on.
 fn splice(setup: &Setup, s: &Session, head: &Value, turns: &[Turn], from: usize, copying: Copying, reader: &mut Reader) -> Option<Value> {
     if !setup.settings.splice || imaged(turns) { return None }
@@ -275,7 +281,8 @@ enum Copying<'a> {
 /// Every text gets one, not a stretch's first only, since a piece ends where the two sides differ. What
 /// the library writes in a request (labels, markers, instructions) and messages no source has get none.
 fn pieces<'a>(s: &Session, turns: &[Turn], from: usize, copying: Copying<'a>, reader: &mut Reader) -> (Vec<Source<'a>>, Vec<(usize, String)>) {
-    let main = match copying { Copying::Fold(main) => Some(main), Copying::Memory(_) => None };
+    // a source with images the server refuses (KV-SPLICE.md): a last request that has them gives no pieces
+    let main = match copying { Copying::Fold(main) if !imaged(&main.turns) => Some(main), _ => None };
     let reply = |file: &str, id: u64| answer(&s.read(file, id)).iter().filter(|b| b.kind() == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
     let shown: HashSet<(u64, usize)> = main.iter().flat_map(|m| &m.turns).flat_map(|t| &t.content).filter_map(|b| match &b.at { At::Disk(file, id, j, _) if file == "messages" => Some((*id, *j)), _ => None }).collect();
     let mut chunks: Option<Vec<(u64, u64)>> = None; // each L1's first and last message, read once a message needs them
@@ -322,10 +329,10 @@ fn pieces<'a>(s: &Session, turns: &[Turn], from: usize, copying: Copying<'a>, re
     (sources, pieces)
 }
 
-/// A session's tools: bash (unless --no-bash), edit and, if it takes `images`, read_image in its
-/// `workspace`, edit and read_image reaching its `boards`' folders too, all in `sandbox` if given, and
-/// declared but failing without a workspace; web_search, if settings.json names a SearXNG server
-/// (`searching`); then the MCP servers'.
+/// A session's tools: bash (unless --no-bash), edit and read_image in its `workspace`, edit and
+/// read_image reaching its `boards`' folders too, all in `sandbox` if given, declared but failing
+/// without a workspace, and read_image failing unless it takes `images`; web_search, failing unless
+/// settings.json names a SearXNG server (`searching`); then the MCP servers'.
 pub fn toolbox(app: &App, workspace: Option<&Path>, sandbox: Option<Sandbox>, images: bool, searching: Option<&str>, boards: &[PathBuf]) -> Toolbox {
     let why = "it has no workspace; the user can set one in the session's settings";
     let (bash, edit, image) = match workspace {
@@ -333,8 +340,8 @@ pub fn toolbox(app: &App, workspace: Option<&Path>, sandbox: Option<Sandbox>, im
         None => (bash::unavailable(why), edit::unavailable(why), image::unavailable(why)),
     };
     let bash = if app.bash { bash } else { Toolbox::default() };
-    let image = if images { image } else { Toolbox::default() };
-    let web = searching.map_or_else(Toolbox::default, |base| search::tool(base.into(), app.agent.clone(), app.limit));
+    let image = if images { image } else { image::unavailable(context::IMAGES_OFF) };
+    let web = searching.map_or_else(|| search::unavailable(context::NO_SEARCH), |base| search::tool(base.into(), app.agent.clone(), app.limit));
     bash + edit + image + web + mcp::toolbox(&app.mcp)
 }
 
@@ -424,7 +431,10 @@ impl Worker<'_> {
                 let path = self.app.root.join(&fork); // claimed here, when the fork is made
                 let made = std::fs::create_dir(&path).map_err(|e| format!("can't fork {} as {fork}: {e}", self.name));
                 let _ = reply.send(made.and_then(|()| {
-                    Session::fork(&self.s, at, path);
+                    let child = Session::fork(&self.s, at, path);
+                    if let Some(prompt) = self.s.last("prompt") { // so its requests carry its parent's prompt (context.rs)
+                        child.append("prompt", prompt);
+                    }
                     let own = self.app.profile(self.name)?; // a fork has no companion of its own, and is in no channel and on no board
                     settings::write(&self.app.profile_path(&fork), &SessionSettings { companion: None, accompanies: None, auto: false, channels: Default::default(), boards: Default::default(), ..own })
                 }));
@@ -551,7 +561,21 @@ impl Worker<'_> {
     fn step(&self) -> Result<Stepped, String> {
         let (s, setup) = (&self.s, Setup::new(self.app, self.name)?);
         let (cfg, reserve) = (&setup.settings.config, setup.settings.reserve);
-        let turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
+        if s.count("prompt") == 0 { // its first request's, which every request after carries (context.rs)
+            s.append("prompt", setup.prompt.clone());
+        }
+        let mut turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
+        // the context message, appended if the context shows none (a memory took the last), or one that says otherwise
+        let shown = turns.iter().rev().find(|t| t.participant == CONTEXT).and_then(|t| t.content.last()).and_then(|b| match &b.at {
+            At::Disk(file, id, ..) if file == "messages" => Some(s.read("messages", *id)),
+            _ => None,
+        });
+        if shown.is_none_or(|m| m["content"].arr().first().and_then(|b| b["text"].as_str()) != Some(setup.context.as_str())) {
+            append(s, &said(CONTEXT, setup.context.clone()), cfg);
+            self.logged();
+            turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
+        }
+        if let Some(fold) = costs::fold(s) { self.event(Event::Fold(fold)) }
         let head = sparse(obj! {"model" => setup.settings.model.as_str(), "max_tokens" => reserve, "system" => setup.system.as_deref(), "tools" => setup.definitions.clone()});
         // the reply's reasoning as it streams, which stops the reply once it's looping
         let (mut reasoning, mut checked, mut looped) = (String::new(), 0, false);
@@ -605,7 +629,7 @@ impl Worker<'_> {
     }
 
     /// The context for a request that carries `setup.overhead` besides it (the system prompt and tools),
-    /// compiled from the log, the pages told how it folded: past `fold_above` (a prompt) it folds, down to
+    /// compiled from the log (its caller tells the pages how it folded, costs::fold): past `fold_above` (a prompt) it folds, down to
     /// fold_to, as many memories forming first as that takes, and never unfolds (Fit::unfolds): neither back
     /// up to fold_to when a fold went under it, nor to fill room it has (the library's config.unfold_below
     /// goes unused), since an unfold re-reads everything after it, as a fold does, for no need, and as
@@ -651,9 +675,7 @@ impl Worker<'_> {
         }
         if self.stopped() { return Err(STOPPED.into()) } // before the request
         let explained = |r: Refusal| refused(&r, setup) + &failed.or_else(|| stalled(s, cfg)).map_or(String::new(), |why| format!(" A memory it waits for doesn't form: {why}."));
-        let turns = compiled.map_err(explained)?;
-        if let Some(fold) = costs::fold(s) { self.event(Event::Fold(fold)) }
-        Ok(turns)
+        compiled.map_err(explained)
     }
 
     /// Whether the user lets a call run. A tool that doesn't ask, or that the session always allows,

@@ -25,21 +25,20 @@ pub fn tool(dir: PathBuf, limit: Duration, sandbox: Option<Sandbox>) -> Toolbox 
     if sandbox.is_some() && !cfg!(target_os = "linux") {
         return unavailable("its sandbox is bubblewrap, which runs only on Linux");
     }
-    let mut description = format!("Run a command in {} in {} and get its output (stdout and stderr together; the middle is cut out past {} bytes) \
-        and exit code. Each call starts a new shell, so cd and variables don't carry over. Background processes keep running.", SHELL[0], dir.display(), 2 * KEPT);
-    if let Some(b) = &sandbox {
-        let network = if b.network { "" } else { ", and has no network" };
-        description += &format!(" It runs in a sandbox: outside its directory it can write only {:?} and read {:?}{network}.", b.rw, b.ro);
-    }
-    let timeout = format!("Seconds before the command is killed (default {DEFAULT_TIMEOUT}, at most {}).", limit.as_secs());
-    let properties = obj! {"command" => obj! {"type" => "string"}, "timeout" => obj! {"type" => "number", "description" => timeout}};
-    let definition = obj! {"name" => "bash", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["command"]}};
-    Toolbox(vec![Tool { definition, asks: true, run: Box::new(move |input, stopped| run(&dir, input, limit, sandbox.as_ref(), stopped)) }])
+    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, stopped| run(&dir, input, limit, sandbox.as_ref(), stopped)) }])
 }
 
 /// bash where it can't run (super::unavailable).
-pub fn unavailable(why: &'static str) -> Toolbox {
-    super::unavailable("bash", &format!("Runs a command in {}", SHELL[0]), why)
+pub fn unavailable(why: &str) -> Toolbox { super::unavailable(definition(), why.into()) }
+
+/// bash as a request declares it, the same wherever it runs: where that is, and in what sandbox, the
+/// context message says (context.rs).
+fn definition() -> Value {
+    let description = format!("Run a command in {} in your workspace and get its output (stdout and stderr together; the middle is cut out past {} bytes) \
+        and exit code. Each call starts a new shell, so cd and variables don't carry over. Background processes keep running.", SHELL[0], 2 * KEPT);
+    let timeout = format!("Seconds before the command is killed (default {DEFAULT_TIMEOUT}; the server may hold it to less)");
+    let properties = obj! {"command" => obj! {"type" => "string"}, "timeout" => obj! {"type" => "number", "description" => timeout}};
+    obj! {"name" => "bash", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["command"]}}
 }
 
 fn run(dir: &Path, input: &Value, limit: Duration, sandbox: Option<&Sandbox>, stopped: Stopped) -> Outcome {

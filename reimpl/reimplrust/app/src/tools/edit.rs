@@ -18,21 +18,23 @@ pub fn tool(dir: PathBuf, also: Vec<PathBuf>, limit: Duration, sandbox: Option<S
     if sandbox.is_some() && !cfg!(target_os = "linux") {
         return unavailable("its sandbox is bubblewrap, which runs only on Linux");
     }
-    let boards = if also.is_empty() { String::new() } else { format!(" (or, by its absolute path, in {})", also.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")) };
-    let description = format!("Edit a file in {}{boards}: replace text in it, or make a new one. `old` is the exact text to replace, whitespace and all, \
-        which must occur once in the file (or each time, with `all`), and `new` what goes in its place; with `old` empty, the file is made, \
-        holding `new`, and mustn't exist yet. A relative path is relative to {0}.", dir.display());
-    let text = |what: &str| obj! {"type" => "string", "description" => what};
-    let all = obj! {"type" => "boolean", "description" => "Replace the text each time it occurs"};
-    let properties = obj! {"path" => text("The file"), "old" => text("The text to replace; empty for a new file"), "new" => text("The text to put in its place"), "all" => all};
-    let definition = obj! {"name" => "edit", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["path", "old", "new"]}};
     let files = Files { dir, also, limit, sandbox };
-    Toolbox(vec![Tool { definition, asks: true, run: Box::new(move |input, stopped| edit(&files, input, stopped)) }])
+    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, stopped| edit(&files, input, stopped)) }])
 }
 
 /// edit where it can't run (super::unavailable).
-pub fn unavailable(why: &'static str) -> Toolbox {
-    super::unavailable("edit", "Edits a file", why)
+pub fn unavailable(why: &str) -> Toolbox { super::unavailable(definition(), why.into()) }
+
+/// edit as a request declares it, the same wherever it runs: the workspace, and the boards' folders it
+/// reaches, the context message names (context.rs).
+fn definition() -> Value {
+    let description = "Edit a file in your workspace (or, by its absolute path, in a board's folder): replace text in it, or make a new one. `old` is the exact \
+        text to replace, whitespace and all, which must occur once in the file (or each time, with `all`), and `new` what goes in its place; with `old` \
+        empty, the file is made, holding `new`, and mustn't exist yet. A relative path is relative to the workspace.";
+    let text = |what: &str| obj! {"type" => "string", "description" => what};
+    let all = obj! {"type" => "boolean", "description" => "Replace the text each time it occurs"};
+    let properties = obj! {"path" => text("The file"), "old" => text("The text to replace; empty for a new file"), "new" => text("The text to put in its place"), "all" => all};
+    obj! {"name" => "edit", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["path", "old", "new"]}}
 }
 
 fn edit(files: &Files, input: &Value, stopped: Stopped) -> Outcome {

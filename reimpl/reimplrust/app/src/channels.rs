@@ -11,7 +11,7 @@
 //! (null: the user) and `at` when, in seconds since 1970, and channel.json, its settings (About); the hub alone writes both, as it routes
 //! each post (hub's Routed::Post) and each change of settings. No session can be named .channels.
 
-use crate::{companion::Heard, hub::Routed, settings::{self, Membership, SessionSettings}, tools::{Tool, Toolbox}, App};
+use crate::{companion::Heard, hub::Routed, settings::{self, SessionSettings}, tools::{Tool, Toolbox}, App};
 use connectome::{json::Value, obj, store::Session};
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
@@ -168,18 +168,15 @@ pub fn member(app: &App, name: &str, channel: &str, change: &Value) -> Result<()
     }).map(drop)
 }
 
-/// The session's tool for its channels: message_channel, while it's in any. It doesn't ask the user
-/// first.
-pub fn tools(app: &App, me: &str, settings: &SessionSettings) -> Toolbox {
-    let ins: Vec<&str> = settings.channels.keys().map(String::as_str).collect();
-    if ins.is_empty() {
-        return Toolbox::default();
-    }
-    let limit = |m: &Membership| m.limit().map_or(String::new(), |n| format!(" (at most {n} posts a day)"));
-    let list = settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m))).join(", ");
-    let description = format!("Post a message in a channel you're in ({list}). Every other session there that listens gets it at once, as a message headed by your name \
-        and the channel, and the user reads the channel. Posts there come to you the same way, if the user has you listen; what you say otherwise stays in your session.");
-    let properties = obj! {"channel" => obj! {"type" => "string", "enum" => ins, "description" => "The channel, without its #"}, "text" => obj! {"type" => "string", "description" => "What to post"}};
+/// The session's tool for its channels: message_channel, declared in every session, the same in each
+/// (the channels it's in, the context message says: context.rs), and failing for a channel it isn't
+/// in. It doesn't ask the user first.
+pub fn tools(app: &App, me: &str) -> Toolbox {
+    // the channels it's in, and its limits there, the context message says (who), so the definition stays as a request first declared it (context.rs)
+    let description = "Post a message in a channel you're in (the context message lists them). Every other session there that listens gets it at once, as a message \
+        headed by your name and the channel, and the user reads the channel. Posts there come to you the same way, if the user has you listen; what you say otherwise \
+        stays in your session.";
+    let properties = obj! {"channel" => obj! {"type" => "string", "description" => "The channel, without its #"}, "text" => obj! {"type" => "string", "description" => "What to post"}};
     let definition = obj! {"name" => "message_channel", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["channel", "text"]}};
     let (hub, me, profile) = (app.hub.clone(), me.to_string(), app.profile_path(me));
     let message = move |input: &Value, _: &dyn Fn() -> bool| {
@@ -206,6 +203,7 @@ pub fn tools(app: &App, me: &str, settings: &SessionSettings) -> Toolbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Membership;
 
     #[test]
     fn waits_read_as_hours_and_minutes() {

@@ -20,18 +20,19 @@ pub fn tool(dir: PathBuf, also: Vec<PathBuf>, limit: Duration, sandbox: Option<S
     if sandbox.is_some() && !cfg!(target_os = "linux") {
         return unavailable("its sandbox is bubblewrap, which runs only on Linux");
     }
-    let boards = if also.is_empty() { String::new() } else { format!(" (or, by its absolute path, in {})", also.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")) };
-    let description = format!("Look at an image file in {}{boards}: a PNG, JPEG or GIF of up to {} MB, which comes back as an image you see. \
-        A relative path is relative to {0}.", dir.display(), MOST as f64 / 1024.0 / 1024.0);
-    let properties = obj! {"path" => obj! {"type" => "string", "description" => "The image file"}};
-    let definition = obj! {"name" => "read_image", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["path"]}};
     let files = Files { dir, also, limit, sandbox };
-    Toolbox(vec![Tool { definition, asks: true, run: Box::new(move |input, stopped| read_image(&files, input, stopped)) }])
+    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, stopped| read_image(&files, input, stopped)) }])
 }
 
 /// read_image where it can't run (super::unavailable).
-pub fn unavailable(why: &'static str) -> Toolbox {
-    super::unavailable("read_image", "Shows you an image file", why)
+pub fn unavailable(why: &str) -> Toolbox { super::unavailable(definition(), why.into()) }
+
+/// read_image as a request declares it, the same wherever it runs (context.rs).
+fn definition() -> Value {
+    let description = format!("Look at an image file in your workspace (or, by its absolute path, in a board's folder): a PNG, JPEG or GIF of up to {} MB, \
+        which comes back as an image you see. A relative path is relative to the workspace.", MOST as f64 / 1024.0 / 1024.0);
+    let properties = obj! {"path" => obj! {"type" => "string", "description" => "The image file"}};
+    obj! {"name" => "read_image", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["path"]}}
 }
 
 /// The file's name and the image, as the library logs a tool result's blocks.

@@ -12,11 +12,17 @@ const MOST: u64 = 20;
 
 /// web_search on the SearXNG server at `base`, asked through `agent`, a call given `limit`.
 pub fn tool(base: String, agent: ureq::Agent, limit: Duration) -> Toolbox {
+    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, _| search(&base, &agent, limit, input)) }])
+}
+
+/// web_search where there's no server to ask (super::unavailable).
+pub fn unavailable(why: &str) -> Toolbox { super::unavailable(definition(), why.into()) }
+
+fn definition() -> Value {
     let count = format!("How many results, at most (10 by default, up to {MOST})");
     let properties = obj! {"query" => obj! {"type" => "string", "description" => "What to search for"}, "count" => obj! {"type" => "integer", "description" => count}};
     let description = "Search the web, and get the pages found: each one's title, address, date when known, and an excerpt.";
-    let definition = obj! {"name" => "web_search", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["query"]}};
-    Toolbox(vec![Tool { definition, asks: true, run: Box::new(move |input, _| search(&base, &agent, limit, input)) }])
+    obj! {"name" => "web_search", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["query"]}}
 }
 
 fn search(base: &str, agent: &ureq::Agent, limit: Duration, input: &Value) -> Outcome {

@@ -8,7 +8,7 @@
 //! with what it ran), sends a message while it works, or asks and waits for the answer. It hears it
 //! between steps of a turn running, or else takes a turn on it.
 
-use crate::{hub::{Job, Msg, Routed}, settings::{self, SessionSettings}, tools::{Tool, Toolbox, POLL}, App};
+use crate::{context, hub::{Job, Msg, Routed}, settings::{self, SessionSettings}, tools::{self, Tool, Toolbox, POLL}, App};
 use connectome::{json::{Json, Value}, obj, store::Session};
 use itertools::Itertools;
 use std::{collections::{BTreeSet, HashSet}, sync::mpsc::{channel, RecvTimeoutError}, time::Instant};
@@ -118,20 +118,19 @@ Either of you can message the other at any time with the message tool; with wait
 When the goal is fully done, or the work needs the user (a decision, access, something only they can give), call finish: Auto goes off, your answer after it is the last that goes to {worker}, and the user reads both your sessions.")
 }
 
-/// The tools a session has with its partner, if it has one: message, and for a companion finish.
-/// Neither asks the user first.
+/// The tools a session has with its partner: message, and for a companion finish, each declared in
+/// every session, the same in each (who the partner is, the context message says: context.rs), and
+/// failing without a partner, finish for a session that isn't a companion. Neither asks the user first.
 pub fn tools(app: &App, me: &str, settings: &SessionSettings) -> Toolbox {
-    let Some(partner) = settings.partner() else { return Toolbox::default() };
-    let who = if settings.companion.is_some() {
-        format!("{partner} is your companion on this work: another AI, in a session of its own, which keeps the user's goal for it in mind; talk to it as a collaborator.")
-    } else {
-        format!("{partner} is the AI doing the work toward the goal you share, in a session of its own.")
-    };
-    let description = format!("Send {partner} a message now, and keep working, or with wait, wait for its answer. {who} It hears you between its steps, or takes a turn to answer; \
-        its messages to you come as its, between your steps. When you end your turn, what you said (and what you ran) goes to {partner} if the user has Auto on, or if it messaged you during the turn.");
-    let wait = format!("Wait for its answer, which is then this call's result (for up to {} s; an answer that comes later reaches you as a message). Default false.", app.limit.as_secs());
+    let description = "Send your partner (the context message names it) a message now, and keep working, or with wait, wait for its answer. It hears you between \
+        its steps, or takes a turn to answer; its messages to you come as its, between your steps. When you end your turn, what you said (and what you ran) goes \
+        to it if the user has Auto on, or if it messaged you during the turn.";
+    let wait = "Wait for its answer, which is then this call's result (for a while; an answer that comes later reaches you as a message). Default false.";
     let properties = obj! {"text" => obj! {"type" => "string", "description" => "What to tell it"}, "wait" => obj! {"type" => "boolean", "description" => wait}};
     let definition = obj! {"name" => "message", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => properties, "required" => vec!["text"]}};
+    let ending = "Turn Auto off, when the goal is fully done or the work needs the user. Your answer after this is the last that goes to your partner.";
+    let finishing = obj! {"name" => "finish", "description" => ending, "input_schema" => obj! {"type" => "object", "properties" => obj! {}}};
+    let Some(partner) = settings.partner() else { return tools::unavailable(definition, context::NO_PARTNER.into()) + tools::unavailable(finishing, context::NO_PARTNER.into()) };
     let (hub, from, to, limit) = (app.hub.clone(), me.to_string(), partner.to_string(), app.limit);
     let message = move |input: &Value, stopped: &dyn Fn() -> bool| {
         let text = input["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("message needs text")?;
@@ -155,9 +154,10 @@ pub fn tools(app: &App, me: &str, settings: &SessionSettings) -> Toolbox {
         }
     };
     let mut tools = vec![Tool { definition, asks: false, run: Box::new(message) }];
-    if settings.accompanies.is_some() {
-        let description = format!("Turn Auto off, when the goal is fully done or the work needs the user. Your answer after this is the last that goes to {partner}.");
-        let definition = obj! {"name" => "finish", "description" => description, "input_schema" => obj! {"type" => "object", "properties" => obj! {}}};
+    if settings.accompanies.is_none() {
+        tools.extend(tools::unavailable(finishing, context::NOT_COMPANION.into()).0);
+    } else {
+        let definition = finishing;
         let (hub, me, partner) = (app.hub.clone(), me.to_string(), partner.to_string());
         let finish = move |_: &Value, _: &dyn Fn() -> bool| {
             let (reply, answer) = channel();

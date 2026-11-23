@@ -22,6 +22,7 @@ mod claude;
 mod claude_fold;
 mod claude_memory;
 mod companion;
+mod context;
 mod costs;
 mod gateway;
 mod hub;

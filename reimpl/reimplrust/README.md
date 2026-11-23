@@ -134,14 +134,14 @@ workspace, or `cmd` on Windows; `--no-bash` leaves it out), `edit` (a file in th
 by replacing text in it, which must occur once unless the call says `all`, or made; its paths can't
 lead out of the workspace, through `..`, an absolute path or a link; in the sandbox it reads and
 writes through commands run in bash's sandbox, so the kernel keeps it to what a sandboxed command
-may touch), `read_image` (while the session's `images` is on: an image file in the workspace, found
+may touch), `read_image` (failing while the session's `images` is off: an image file in the workspace, found
 as `edit` finds files and read as it reads them, given back as an image after its path; it takes PNG,
 JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3.75 MB, 5 MB in
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
-request after it; off by default for the same reason, for models that take no images), `web_search` (when settings.json names a SearXNG server: a query asked through its JSON
+request after it; off by default for the same reason, for models that take no images), `web_search` (failing unless settings.json names a SearXNG server: a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
-back as text, each one's title, address, date when known and excerpt), `ask_user` (while the
-session's `questions` is on: one to four questions, each with two to four options to pick, one or
+back as text, each one's title, address, date when known and excerpt), `ask_user` (failing while the
+session's `questions` is off: one to four questions, each with two to four options to pick, one or
 several, which the page shows as Claude Code's questions are shown, with Other, an answer of your own
 that's picked like the options (typing there picks it; blank, it gives nothing), and notes; the call's
 result is what you answered, worded as Claude Code words it, or that you declined, and the card then
@@ -154,10 +154,20 @@ be listed is stopped), in the usual format:
 {"mcpServers": {"NAME": {"command": "...", "args": ["..."], "env": {"KEY": "..."}}}}
 ```
 
-A session without a workspace still declares bash and edit, but each call fails at once, without
-asking, with a note to set one: so a session whose history calls them still declares them, as the
-Messages API requires, and the model's calls come back as calls (without the declaration, some
-providers return the model's own tool-call markup as text).
+The prompt (`app/src/context.rs`): a session's requests carry its system prompt and every tool's
+definition (those above, a partner's `message` and `finish`, `message_channel`, and the MCP servers')
+as its first request sent them, recorded in its log's `prompt.jsonl`, and every request after, memory
+requests too, sends that, however its settings change, so a change never has a provider read the
+conversation again; a fork starts with its parent's. The definitions are the same in every session,
+with no workspace, board, partner or channel in them, and the session's name is in none of it. A tool
+that can't run now (no workspace, images or questions off, no partner, no channel, no search server, or
+an MCP server's tool that's gone) fails at once, without asking, saying why; one the server gains
+after the first request (a new MCP server's) isn't the session's. What is true of the session now and
+isn't in its prompt is its context message, a message of the participant `context` in the log: its
+name and what it was forked from, its workspace and sandbox, its boards, channels and partner, the
+tools it can't use and why, and, if you've changed its system prompt, the new one in full (its
+requests keep the first). A step appends a new one when it would say what the last didn't, or when
+the last is no longer in the context raw, since a memory took it; so the model always sees one.
 
 In a session's sandbox (Linux's bubblewrap, `bwrap`), a command sees its workspace, read-write, and
 of everything else only the paths `settings.json`'s `sandbox` lists that exist: `ro` read-only, `rw`
@@ -200,8 +210,8 @@ listens there and the most posts a day it may make there, kept in its settings' 
 (`{"NAME": {"inputs": true, "per_day": 5}}`; `per_day` 0 or less, or left out, is no limit). Past
 its limit (counted over the last 24 hours), `message_channel` is refused, "Rate limit exceeded",
 saying when the next post can go, and under one each post's result says how many it has left; the
-tool's description lists each channel's limit, which changes only when you change it. A session in a
-channel has `message_channel`, which posts there; a post, the user's or a session's, goes at once to
+session's context message lists its channels and each one's limit. In a channel, `message_channel`
+posts there; a post, the user's or a session's, goes at once to
 every session in the channel with `inputs` on but the one that posted it, as a message (its
 participant `#NAME`) headed by who posted it ("onion posted in #NAME:", or "The user posted…") and
 ending with a reminder of how to reply there, then the channel's description ("About #NAME: …"), if
@@ -236,8 +246,8 @@ browser), make tasks, move one by dragging its card to another column, and open 
 title, column, owner and description, comment, or delete it. A
 session's settings panel puts it on a board (`boards` in its settings), which takes a workspace and
 not being a companion: the board's folder is then bound into its sandbox, read-write, besides what
-`settings.json`'s `sandbox` gives it, its `edit` tool reaches it, and its system prompt says where the
-board is and how it's laid out, so it makes, moves (`mv`) and comments on tasks as files. A task's
+`settings.json`'s `sandbox` gives it, its `edit` tool reaches it, and its context message says where
+the board is and how it's laid out, so it makes, moves (`mv`) and comments on tasks as files. A task's
 owner, if it's a session on the board, hears as a message (participant `board:NAME`) when the task is
 handed to it and when someone else comments on it, the message ending with a sentence on how boards
 work and then the board's description. The hub looks at a board again after each step of a session
