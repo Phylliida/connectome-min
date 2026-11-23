@@ -609,11 +609,14 @@ impl Worker<'_> {
 
     /// The context for a request that carries `setup.overhead` besides it (the system prompt and tools),
     /// compiled from the log, the pages told how it folded: past `fold_above` (a prompt) it folds, down to
-    /// fold_to, as many memories forming first as that takes. `reported` is the prompt the last request
+    /// fold_to, as many memories forming first as that takes; it never unfolds to fill room it has (the
+    /// library's config.unfold_below goes unused): an unfold re-reads everything after it, as a fold does,
+    /// for no need, and as calibration moves prices the context would unfold and fold back again and again.
+    /// A fold still lands at fold_to, unfolding what it overshot. `reported` is the prompt the last request
     /// carried, by its provider's count, unless a compile has learnt from it. A step's request is compiled
     /// so, and a Claude Code session's (claude_fold.rs).
     pub fn compile(&self, setup: &Setup, reported: Option<f64>, fold_above: f64) -> Result<Vec<Turn>, String> {
-        let (s, cfg, reserve) = (&self.s, &setup.settings.config, setup.settings.reserve);
+        let (s, cfg, reserve) = (&self.s, &Config { unfold_below: 0.0, ..setup.settings.config.clone() }, setup.settings.reserve);
         let (reported, last) = (reported.map(|prompt| prompt - setup.overhead), current(s));
         // how much bigger that context was than its compile thought, in a sample calibration learns
         // from: calibration takes steps to catch up, and the context compiles that much smaller meanwhile

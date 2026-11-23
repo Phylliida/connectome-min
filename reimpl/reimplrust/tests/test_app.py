@@ -648,10 +648,14 @@ def lifted(tls, ca) -> str:
         folds = [i for i in range(1, len(contexts)) if contexts[i] < contexts[i - 1]]
         if max(contexts) > 4000 - overhead or not folds or any(contexts[i] > 2000 - overhead for i in folds) or len(folds) > len(contexts) // 4:
             raise SystemExit(f'contexts in a band of 2000 to 4000 tokens of prompt: {contexts}, folding at {folds}')
+        call(port, '/api/s/banded/settings', {'fold_above': 16000, 'fold_to': 14000})   # room to spare: it never unfolds into it
+        grown = chat(port, 'banded', 1, 40, 20000)['armed'] - contexts[-1]
+        if not 0 < grown < 1000 or seen['folds'].get('banded', {}).get(call(port, '/api/s/banded')['messages'] - 1):
+            raise SystemExit(f'given room to spare, a context of {contexts[-1]} tokens grew by {grown} in a turn, folding as {seen["folds"].get("banded")}')
         if set(seen['memory max'][:asked]) != {20000} or set(seen['memory max'][asked:]) != {24000}:   # a first run's 20000, then the session's own
             raise SystemExit(f'memory requests asked for {seen["memory max"][:asked][:4]}, then {seen["memory max"][asked:][:4]} tokens')
         return f'{len(lifts)} lifted merges (the first L{lifts[0][0]} of {lifts[0][1]}), layers {state["layers"]}, frontier {state["frontier"]}; ' \
-               f'a turn waited for {sum(after[1:])} memories; contexts in a band of 2000 to 4000 folded {len(folds)} times in 40 turns'
+               f'a turn waited for {sum(after[1:])} memories; contexts in a band of 2000 to 4000 folded {len(folds)} times in 40 turns, and given room grew by {grown} in a turn, unfolding none'
     finally:
         app.terminate()
         mock.shutdown()
@@ -1599,7 +1603,7 @@ def chatted(turns, tls, ca, baseline) -> str:
         folds, layers = [m['fold'] for m in listed if 'fold' in m], [call(port, f'/api/s/main/layer/{n}?from=0') for n in range(len(state['layers']))]
         reach = lambda nodes: (min(layers[l][p]['first'] for l, p in nodes), max(layers[l][p]['last'] for l, p in nodes))
         if not folds or {m['id']: m['fold'] for m in listed if 'fold' in m} != seen['folds']['main'] or any(m['participant'] != 'assistant' for m in listed if 'fold' in m) or any(reach(f['from']) != reach(f['into']) for f in folds) \
-                or any(f['saved'] <= 0 for f in folds if max(l for l, _ in f['into']) > max(l for l, _ in f['from'])) or {c['message'] for c in costs if c['for'] == 'reply'} - {m['id'] for m in listed if m['participant'] == 'assistant'}:
+                or any(f['saved'] <= 0 for f in folds) or {c['message'] for c in costs if c['for'] == 'reply'} - {m['id'] for m in listed if m['participant'] == 'assistant'}:
             raise SystemExit(f'main folded {len(folds)} times ({folds[:2]}); the page heard {len(seen["folds"].get("main", []))}')
         start = [m['id'] for m in listed if 'fold' in m][1]                # a view starting at a reply with a fold still shows it
         if [m.get('fold') for m in call(port, f'/api/s/main/messages?from={start}')] != [m.get('fold') for m in listed if m['id'] >= start]:

@@ -37,9 +37,6 @@ impl Worker<'_> {
             }
         }
         setup.overhead = density_tokens(&json::to_string(&body["system"])) + density_tokens(&json::to_string(&body["tools"])) + unlogged;
-        // what goes ahead changes only as it folds, where it unfolds back to fold_to: every other change would cost the
-        // cache and the reasoning (unfolding below unfold_below, as calibration moved its prices, would change it often)
-        setup.settings.config.unfold_below = 0.0;
         // 1) the context, folding past fold_above at a turn's start, and mid-turn only once it wouldn't fit
         let fold_above = if starts_turn(messages) { setup.settings.fold_above } else { f64::INFINITY };
         let turns = self.compile(&setup, reported, fold_above)?;
