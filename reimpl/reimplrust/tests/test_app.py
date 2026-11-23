@@ -648,6 +648,11 @@ def lifted(tls, ca) -> str:
         folds = [i for i in range(1, len(contexts)) if contexts[i] < contexts[i - 1]]
         if max(contexts) > 4000 - overhead or not folds or any(contexts[i] > 2000 - overhead for i in folds) or len(folds) > len(contexts) // 4:
             raise SystemExit(f'contexts in a band of 2000 to 4000 tokens of prompt: {contexts}, folding at {folds}')
+        layers = [call(port, f'/api/s/banded/layer/{n}?from=0') for n in range(len(call(port, '/api/s/banded')['layers']))]
+        within = lambda b, a: layers[a[0]][a[1]]['first'] <= layers[b[0]][b[1]]['first'] and layers[b[0]][b[1]]['last'] <= layers[a[0]][a[1]]['last']
+        unfolding = [f for f in seen['folds']['banded'].values() if any(b[0] < a[0] and within(b, a) for a in f['from'] for b in f['into'])]
+        if unfolding:                                                    # a fold that went under fold_to stays there, unfolding nothing back
+            raise SystemExit(f'a fold unfolded a memory back: {unfolding[0]}')
         call(port, '/api/s/banded/settings', {'fold_above': 16000, 'fold_to': 14000})   # room to spare: it never unfolds into it
         grown = chat(port, 'banded', 1, 40, 20000)['armed'] - contexts[-1]
         if not 0 < grown < 1000 or seen['folds'].get('banded', {}).get(call(port, '/api/s/banded')['messages'] - 1):

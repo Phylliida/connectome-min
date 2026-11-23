@@ -22,20 +22,22 @@ use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 /// What a compile fits the context to, in tokens: past `over` it folds, down to `to` where it can, and
 /// at its most folded past `limit` it's refused; and if `reach`, refused as well when it folds and can't
-/// get down to `to`.
+/// get down to `to`. If it `unfolds`, as the library's does, a fold that went under `to` unfolds back up
+/// toward it, and so does a context under over * unfold_below; else it stays where its last fold left it.
 #[derive(Clone, Copy, Debug)]
 pub struct Fit {
     pub over: f64,
     pub to: f64,
     pub limit: f64,
     pub reach: bool,
+    pub unfolds: bool,
 }
 
 impl Fit {
     /// The library's for a budget W: folding past W, down to W * (1 - slack), refused past W plus the
     /// grace.
     pub fn library(w: f64, cfg: &Config) -> Fit {
-        Fit { over: w, to: w * (1.0 - cfg.slack), limit: (w * (1.0 + cfg.over_budget_grace)).floor(), reach: false }
+        Fit { over: w, to: w * (1.0 - cfg.slack), limit: (w * (1.0 + cfg.over_budget_grace)).floor(), reach: false, unfolds: true }
     }
 }
 
@@ -81,7 +83,7 @@ pub fn select(session: &Session, fit: &Fit, calibration: Calibration, cfg: &Conf
     let headed = (0..head).map(|i| py_round(stripped_raw(&priced(session, i)) * m)).fold(0.0, |a, x| a + x);
     let fixed = headed + prices.iter().fold(0.0, |a, x| a + x);
     let carried = fixed + frontier.iter().map(|&n| cost(n)).fold(0.0, |a, x| a + x);
-    let frontier = plan(frontier, cost, |(n, p)| p < held(n), fixed, fit.over, fit.to, &groups, cfg);
+    let frontier = plan(frontier, cost, |(n, p)| p < held(n), fixed, fit.over, fit.to, fit.unfolds, &groups, cfg);
     let total = fixed + frontier.iter().map(|&n| cost(n)).fold(0.0, |a, x| a + x);
     let limit = if fit.reach && carried > fit.over { fit.to } else { fit.limit };
     let refusal = |stage| {

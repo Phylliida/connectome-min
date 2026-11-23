@@ -9,7 +9,8 @@
 //!                  lowest level's oldest complete group: raw chunk j into memory (1, j), or the
 //!                  nodes a memory merged, adjacent in the frontier, into it
 //!   under the low  after a fold, or below W * unfold_below: replace the newest memory with what it
-//!   water          merged while the total stays within the target
+//!   water          merged while the total stays within the target, if the plan unfolds (the library's
+//!                  do; one that doesn't stays where its last fold left it)
 //! Lower levels sit later in the window, so the lowest level's oldest group is the latest change that
 //! keeps levels falling toward the present; a level changes only when the level below it fills, as in
 //! a counter.
@@ -38,16 +39,16 @@ impl Groups for Fixed {
     fn parent(&self, (n, j): Node) -> Option<Node> { (j % self.0 == 0).then_some((n + 1, j / self.0)) }
 }
 
-/// fixed: the tokens outside the frontier (the open run and the tail).
+/// fixed: the tokens outside the frontier (the open run and the tail); `unfolds`: whether it unfolds.
 #[allow(clippy::too_many_arguments)]
-pub fn plan(frontier: Vec<Node>, cost: impl Fn(Node) -> f64, exists: impl Fn(Node) -> bool, fixed: f64, w: f64, target: f64, groups: &impl Groups, cfg: &Config) -> Vec<Node> {
+pub fn plan(frontier: Vec<Node>, cost: impl Fn(Node) -> f64, exists: impl Fn(Node) -> bool, fixed: f64, w: f64, target: f64, unfolds: bool, groups: &impl Groups, cfg: &Config) -> Vec<Node> {
     let total = |f: &[Node]| fixed + f.iter().map(|&n| cost(n)).fold(0.0, |a, x| a + x);
     let mut f = frontier;
     let folded = total(&f) > w;
     while folded && total(&f) > target && let Some(folds) = fold(&f, &exists, groups) {
         f = folds;
     }
-    if folded || total(&f) < w * cfg.unfold_below {
+    if unfolds && (folded || total(&f) < w * cfg.unfold_below) {
         while let Some(trial) = unfold(&f, groups).filter(|t| total(t) <= target) {
             f = trial;
         }
@@ -122,6 +123,15 @@ mod tests {
         assert_eq!(unfold(&twice, &groups), Some(vec![(2, 0), (1, 3), (1, 4), (0, 5)]));
         assert_eq!(fold(&[(1, 1), (1, 2), (1, 3)], exists, &groups), None);   // a group seen only in part doesn't fold
         assert_eq!(chunks((3, 0), &Fixed(3)), 0..9);
+        // a memory costs 1 and a chunk 1.5: f (6.5) over 6 folds once, to 4.5, then unfolds L1 4 and L1 3 back while
+        // it stays within the target, 6 (5, then 5.5); not unfolding, it stays at 4.5
+        let (cost, cfg) = (|n: Node| if n.0 == 0 { 1.5 } else { 1.0 }, Config::default());
+        let unfolded = vec![(2, 0), (0, 3), (0, 4), (0, 5)];
+        assert_eq!(plan(f.clone(), cost, exists, 0.0, 6.0, 6.0, true, &groups, &cfg), unfolded);
+        assert_eq!(plan(f.clone(), cost, exists, 0.0, 6.0, 6.0, false, &groups, &cfg), once);
+        // once (4.5), under 6 * unfold_below (4.8), unfolds the same way within 5.5; not unfolding, it stays
+        assert_eq!(plan(once.clone(), cost, exists, 0.0, 6.0, 5.5, true, &groups, &cfg), unfolded);
+        assert_eq!(plan(once.clone(), cost, exists, 0.0, 6.0, 5.5, false, &groups, &cfg), once);
     }
 
     #[test]

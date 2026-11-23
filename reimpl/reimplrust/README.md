@@ -105,8 +105,8 @@ since one holds the keys:
   otherwise; on, it has `read_image`), whether its requests are spliced (`splice`, off unless the
   file says otherwise; see Splicing below), the tools it always allows (`allow`), its
   `window`, `reserve`, the band its prompt folds in (`fold_above` and `fold_to`, always numbers: past
-  `fold_above` tokens the context folds, down to `fold_to`, and it never unfolds to fill room it has, so
-  `config.unfold_below` goes unused; the band the window gives is what it leaves
+  `fold_above` tokens the context folds, down to `fold_to` or under it, and it never unfolds, neither
+  back up to `fold_to` nor to fill room it has, so `config.unfold_below` goes unused; the band the window gives is what it leaves
   the reply, down to `config.slack`, 10%, under that), its `system` prompt, and the library's settings (`config`). A new session's
   file is a copy of a preset (its workspace given on the page), and a fork's a copy of its
   parent's; a session without one has none to run with, and the page says so. The page edits the
@@ -415,7 +415,7 @@ began its session with (CLAUDE.md, the user's context) and its system messages (
 servers' instructions, tools it added or took away, its effort), but those that tell of a message said
 mid-turn, which the log has. A request folds at a turn's start; mid-turn only once the context
 wouldn't fit the window otherwise; and what goes ahead of Claude Code's messages changes only as it
-folds (compile never unfolds a context to fill room it has), since every change
+folds (compile never unfolds a context), since every change
 costs the cache and the reasoning: a reasoning block a request carries back is bound by its signature
 to what came before it (Claude's preserved thinking: an edit there is a 400), so after each change the
 reasoning Claude Code's messages hold from before it goes (their text and calls stay), the same on

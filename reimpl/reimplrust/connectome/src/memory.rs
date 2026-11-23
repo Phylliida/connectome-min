@@ -512,7 +512,7 @@ mod tests {
         let head = vec![json!([["messages", 0, 1]]), json!([["messages", 1, 0]])];
         assert!(keeping.0.len() >= 3 && keeping.0.iter().all(|turns| turns[..2] == head[..]), "{:?}", keeping.0);
         // the context begins with it, raw, its reasoning as it was
-        let fit = Fit { over: 1e9, to: 1e9, limit: 1e9, reach: false };
+        let fit = Fit { over: 1e9, to: 1e9, limit: 1e9, reach: false, unfolds: true };
         let turns = select(&session, &fit, current(&session), &cfg).expect("a compile");
         let located: Vec<Value> = turns.iter().take(2).map(|t| Value::Array(t.content.iter().map(|b| b.at.value()).collect())).collect();
         assert_eq!(located[0], json!([["messages", 0, 0], ["messages", 0, 1]]));
