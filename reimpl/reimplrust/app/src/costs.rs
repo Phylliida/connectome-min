@@ -111,6 +111,13 @@ pub fn unlearnt(s: &Session) -> Option<f64> {
     replies(s).next().filter(|c| c.compile.is_some_and(|i| i + 1 == s.count("compiles"))).map(|c| c.prompt.unwrap_or(c.used.input))
 }
 
+/// The last reply's request as the log tells it again: the compile record it was built from, and the
+/// message it went before (the reply's), where the log then ended (emit::sent).
+pub fn last_request(s: &Session) -> Option<(serde_json::Value, u64)> {
+    let c = replies(s).next()?;
+    Some((s.read("compiles", c.compile?), c.message?))
+}
+
 /// The compile a reply's request was built from.
 fn compile(s: &Session, reply: &Cost) -> Option<Compile> {
     read(s, "compiles", reply.compile?)

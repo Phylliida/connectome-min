@@ -295,8 +295,8 @@ doesn't go on from the session's last one (its context folded) and before each m
 recalls a memory, the app posts the request to `/kv/splice` (at the base, less a trailing `/v1`) with
 a piece for each text in it that occurs there once: a memory's from the reply that wrote it, a
 message's from the session's last request, or, once folded out of that, from the reply that wrote its
-chunk's L1, whose request showed the chunk raw (the app keeps the last request while it runs; after a
-restart a fold before the next request isn't spliced). A memory's request copies only the memories it
+chunk's L1, whose request showed the chunk raw (the app keeps the last request while it runs, and
+after a restart knows it again from the log: the last reply's compile, rendered as the log then was). A memory's request copies only the memories it
 recalls, and what it summarizes, its chunk's messages or a merge's members, is prefilled: K3 writes a
 memory only of what its recurrent layers read, and a copied piece brings only its source's state
 (`KV-SPLICE.md`, "Checking quality"). Each text gets its own piece because an L1's request showed the

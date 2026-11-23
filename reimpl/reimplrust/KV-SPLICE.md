@@ -206,8 +206,9 @@ members), are prefilled. A piece that copies a whole reply takes that conversati
 merge would be left the state of the conversation that wrote the last of them, which read that member's chunk raw: the
 failure below, inferred and not run on K3.
 
-The app keeps the last main request it sent, a list of references to blocks on disk. After the app restarts it has
-none until its next request, so a fold before then is prefilled.
+The app keeps the last main request it sent, a list of references to blocks on disk. After the app restarts it knows it
+again from the log: the compile the last reply's request was built from (costs.jsonl says which), rendered as the log
+then was (`emit::sent`).
 
 ### Prerequisites in connectome-web
 

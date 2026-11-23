@@ -237,7 +237,9 @@ impl<'a, 'w> Progress<'a, 'w> {
 fn memories(s: &Session) -> u64 { (1..).map(|n| s.count(&format!("layer{n}"))).take_while(|&c| c > 0).sum() }
 
 /// The last request a session's steps sent: its fields and turns, the cached conversation a splice
-/// copies the session's messages from. The session's thread keeps it while it runs.
+/// copies the session's messages from. The session's thread keeps it while it runs, and after a restart
+/// tells it again from the log (emit::sent), its fields as the next request's (its system prompt and
+/// tools are the session's prompt, context.rs).
 pub struct Sent { head: Value, turns: Vec<Turn> }
 
 /// What a splice before a request came to, for the costs log: the pieces given and placed, and the
@@ -592,7 +594,11 @@ impl Worker<'_> {
         };
         let retrying = |n, why: &str| self.event(Event::Retry { n, of: RETRIES.len(), why: why.into() });
         // the turns past those the last request had: if it goes on from that one, they're new, no source has them,
-        // and nothing is spliced; if the context folded, its cache is built from pieces first
+        // and nothing is spliced; if the context folded, its cache is built from pieces first. After a restart, the
+        // last request is known again from the log: the last reply's compile, rendered as the log then was
+        if self.sent.borrow().is_none() {
+            *self.sent.borrow_mut() = costs::last_request(s).map(|(compile, end)| Sent { head: head.clone(), turns: connectome::emit::sent(s, &compile, end, cfg) });
+        }
         let spliced = self.sent.borrow().as_ref().and_then(|last| {
             let kept = last.turns.iter().zip(&turns).take_while(|(a, b)| a.content == b.content).count(); // the same blocks are the same message, its marks aside
             splice(&setup, s, &head, &turns, kept, Copying::Fold(last), &mut Reader::new(s, false))

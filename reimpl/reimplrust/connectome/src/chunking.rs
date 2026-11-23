@@ -14,7 +14,12 @@ pub const PLACEHOLDER: f64 = 9.0;
 /// The tail's first message: walking back from the newest, the messages until one takes the total
 /// past recent_window_tokens, which is outside; a tool_result first in the tail brings its call in.
 pub fn tail_start(session: &Session, multiplier: f64, cfg: &Config) -> u64 {
-    let (floor, n, mut admit, mut total) = (open_start(session, cfg), session.count("messages"), budget(cfg.max_live_images, cfg.max_live_image_bytes), 0.0);
+    tail_of(session, open_start(session, cfg), session.count("messages"), multiplier, cfg)
+}
+
+/// tail_start of the log as it was when it ended before message `n`, its open run starting at `floor`.
+pub fn tail_of(session: &Session, floor: u64, n: u64, multiplier: f64, cfg: &Config) -> u64 {
+    let (mut admit, mut total) = (budget(cfg.max_live_images, cfg.max_live_image_bytes), 0.0);
     let outside = (floor..n).rev().find(|&i| {
         total += live_price(&priced(session, i), multiplier, &mut admit);
         total > cfg.recent_window_tokens

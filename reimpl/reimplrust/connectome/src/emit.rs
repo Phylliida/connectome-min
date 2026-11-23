@@ -15,7 +15,7 @@
 //! A Reader then reads each block's content as the caller writes the turns out, so the context is
 //! never in memory, only one record of it at a time.
 
-use crate::{blocks::{reasoning, shape, At, Block}, chunking::{close_chunks, head_end, live_price, open_start, priced, stripped_raw, tail_start}, config::Config};
+use crate::{blocks::{reasoning, shape, At, Block}, chunking::{close_chunks, head_end, live_price, open_start, priced, stripped_raw, tail_of, tail_start}, config::Config};
 use crate::{estimate::Calibration, js::{digest, js_len, js_trim, py_round}, json::{Json, Value}, obj, planner::{chunks, plan, Node}, segment::budget};
 use crate::{memory::Recorded, store::Session, turns::{pair_tools, say, split, text, Turn, DROPPED}};
 use std::{cell::RefCell, collections::HashMap, ops::Range};
@@ -100,11 +100,7 @@ pub fn select(session: &Session, fit: &Fit, calibration: Calibration, cfg: &Conf
         return Err(refusal("Adaptive picker exhausted"));
     }
 
-    let shown = frontier.iter().flat_map(|&node| render(session, node, cfg)).chain(messages(session, loose.clone(), &live, cfg));
-    let mut entries: Vec<Turn> = messages(session, 0..head, &(0..0), cfg).into_iter().chain(shown).collect();
-    let trailing = entries.iter().rev().take_while(|e| e.has("tool_use") && !e.has("tool_result")).count();
-    entries.truncate(entries.len() - trailing);
-    let entries = pair_tools(entries);
+    let entries = showing(session, &frontier, head, loose.clone(), &live, cfg);
     if !loose.is_empty() && !entries.iter().any(|e| e.source == Some(loose.end - 1)) {
         return Err(refusal("Structural repair did not retain the newest turn"));
     }
@@ -120,6 +116,31 @@ pub fn select(session: &Session, fit: &Fit, calibration: Calibration, cfg: &Conf
     let nodes: Vec<Value> = frontier.iter().map(|&(n, p)| vec![n, p].into()).collect();
     session.append("compiles", obj! {"frontier" => nodes, "multiplier" => m, "armed" => total, "keys" => keys, "escalated" => total > fit.over});
     Ok(entries.iter().enumerate().flat_map(|(i, e)| split(e, marks.contains(&Some(i)))).collect())
+}
+
+/// The entries a context shows: the head (the messages before `head`), each `frontier` node rendered,
+/// then the `loose` messages, images live in `live`; less a trailing call whose result hasn't come, its
+/// tool pairing repaired.
+fn showing(session: &Session, frontier: &[Node], head: u64, loose: Range<u64>, live: &Range<u64>, cfg: &Config) -> Vec<Turn> {
+    let rendered = frontier.iter().flat_map(|&node| render(session, node, cfg)).chain(messages(session, loose, live, cfg));
+    let mut entries: Vec<Turn> = messages(session, 0..head, &(0..0), cfg).into_iter().chain(rendered).collect();
+    let trailing = entries.iter().rev().take_while(|e| e.has("tool_use") && !e.has("tool_result")).count();
+    entries.truncate(entries.len() - trailing);
+    pair_tools(entries)
+}
+
+/// The turns of the context that compile record `compile` made, as select gave them but for their
+/// cache marks, the log then ending before message `end`: its frontier, at its multiplier, then the
+/// messages after the chunks the frontier covers (every chunk closed then). So a request is known
+/// again from the log alone. Settings changed since (the tail's size, the live image limits) render it
+/// as they are now.
+pub fn sent(session: &Session, compile: &Value, end: u64, cfg: &Config) -> Vec<Turn> {
+    let frontier: Vec<Node> = compile["frontier"].arr().iter().map(|n| (n.arr()[0].u64(), n.arr()[1].u64())).collect();
+    let (m, groups) = (compile["multiplier"].as_f64().unwrap_or(1.0), Recorded::new(session, cfg));
+    let head = head_end(session, cfg).min(end); // all of the log then, if it hadn't outgrown the head
+    let start = frontier.last().map_or(head, |&node| session.read("layer0", chunks(node, &groups).end - 1)["last"].u64() + 1);
+    let live = tail_of(session, start, end, m, cfg)..end;
+    showing(session, &frontier, head, start..end, &live, cfg).iter().flat_map(|e| split(e, false)).collect()
 }
 
 /// Blocks as where they are: what keys and request hashes are taken over.

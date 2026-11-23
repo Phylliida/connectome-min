@@ -1373,8 +1373,9 @@ def spliced(tls, ca) -> str:
     the session's last request, and every piece starts at a text that occurs once in the request. A
     memory request copies only the memories it recalls: what it summarizes, its chunk's messages or a
     merge's members (L1s as recall pairs), is prefilled. Memory requests carry the session's system
-    prompt. A splice that fails leaves the turn as it was; ticked off, the session splices no more, and
-    a request that sends images, which the server can't splice, isn't.
+    prompt. After a restart, a fold is spliced from the last request before it, known again from the log.
+    A splice that fails leaves the turn as it was; ticked off, the session splices no more, and a request
+    that sends images, which the server can't splice, isn't.
     The costs log keeps what each splice came to."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
@@ -1444,11 +1445,11 @@ def spliced(tls, ca) -> str:
                         raise SystemExit('a piece from a request other than the session\'s last')
                     if len(everywhere) != 1 or everywhere[0].count(piece['anchor']) != 1:
                         raise SystemExit(f'a piece starts at {piece["anchor"][:40]!r}, in the request {len(everywhere)} times')
-                if not memory(request) and (not any('reply' in s for s in sources) or any('reply' in sources[p['src']] and p['anchor'] in json.dumps(main) for p in pieces)):
-                    raise SystemExit('a fold\'s splice copies no memory, or one the last request showed')
                 mine, before = texts(request), texts(main)               # where they first differ, a text at a time, as the app finds it
                 changed = next((k for k in range(len(mine)) if k >= len(before) or mine[k] != before[k]), len(mine))
                 after = [text.strip() for text in mine[changed:]]
+                if not memory(request) and (not any('reply' in s for s in sources) or any(p['anchor'] not in after for p in pieces)):   # what changed, each memory from its reply
+                    raise SystemExit(f'a fold\'s splice copies no memory, or a text from before where its request changed: {[p["anchor"][:30] for p in pieces if p["anchor"] not in after]}')
                 if not memory(request) and (missing := {text for text in after if (text in json.dumps(main) or text.startswith('I remember')) and texts(request).count(text) == 1} - {p['anchor'] for p in pieces}):
                     raise SystemExit(f'a fold\'s splice copies none of {sorted(missing)[0][:40]!r} and {len(missing) - 1} more of its new memories and the texts the last request had')
                 if memory(request):
@@ -1459,6 +1460,19 @@ def spliced(tls, ca) -> str:
             return splices, merged, raw
         turns(16, 0)
         wire = seen['wire']
+        app.terminate()                                                  # a restart: the last request is known again from the log,
+        app.wait()                                                       # so a fold right after it is spliced as one would be before
+        restarted, last = len(wire), next(r for kind, r in reversed(wire) if kind == 'messages' and not memory(r))
+        app = launch(root, port, ca, '--no-bash')
+        state = call(port, '/api/s/spliced')                            # its next request folds a little, keeping messages the last had
+        call(port, '/api/s/spliced/settings', {'fold_above': state['armed'] + state['overhead'] - 100, 'fold_to': state['armed'] + state['overhead'] - 300})
+        turns(1, 50)
+        folded = [s for kind, s in wire[restarted:] if kind == 'splice' and not memory(s['request'])]
+        if not folded or not any('request' in source and unmarked(source['request']['messages']) == unmarked(last['messages']) for source in folded[0]['sources']):
+            rebuilt = next((source['request']['messages'] for source in folded[0]['sources'] if 'request' in source), []) if folded else []
+            k = next((k for k, (a, b) in enumerate(zip(unmarked(rebuilt), unmarked(last['messages']))) if a != b), min(len(rebuilt), len(last['messages'])))
+            raise SystemExit(f'after a restart, the first fold was spliced {len(folded)} times, none from the last request before it: {len(rebuilt)} messages, '
+                             f'not {len(last["messages"])}, differing at {k}: {str(rebuilt[k:k + 1])[:500]} against {str(last["messages"][k:k + 1])[:500]}')
         splices, merged, _ = check(wire)
         if not splices['main'] or not splices['memory'] or not merged:
             raise SystemExit(f'splices before {splices["main"]} folded requests and {splices["memory"]} memory requests; {merged} members of merges prefilled')
