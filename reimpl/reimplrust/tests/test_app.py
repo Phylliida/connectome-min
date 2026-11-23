@@ -915,6 +915,7 @@ def tooled(tls, ca, baseline) -> str:
             if error.code != 400:
                 raise
         late = []
+        time.sleep(1.5)                                                  # the call waits however long the answer takes
         r, events = following(port, 'tools')
         with r:
             for e in events:

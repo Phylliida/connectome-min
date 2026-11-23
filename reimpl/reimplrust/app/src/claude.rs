@@ -26,7 +26,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{api::brief, boards, claude_fold, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, APPROVAL_WAIT, DENIED, STOPPED}, App};
+use crate::{api::brief, boards, claude_fold, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -379,13 +379,13 @@ impl Worker<'_> {
 
     /// Whether the user lets `call` run, and what they gave it (Claude Code's questions their answers;
     /// null otherwise): at once if the session always allows its tool, but for questions, which only
-    /// the user can answer; otherwise the hub asks the pages and decides by a page's answer, no answer
-    /// within APPROVAL_WAIT a denial.
+    /// the user can answer; otherwise the hub asks the pages and decides by a page's answer, however long
+    /// that takes, or until the user stops the turn.
     fn allowed(&self, call: Asking) -> Result<Value, String> {
         if call.tool != QUESTIONS && self.app.profile(self.name)?.allow.contains(&call.tool) { return Ok(Value::Null) }
         let (answer, answered) = channel();
         self.tell(Msg::Ask { call, answer });
-        answered.recv_timeout(APPROVAL_WAIT).unwrap_or_else(|_| Err(DENIED.into()))
+        answered.recv().unwrap_or_else(|_| Err(DENIED.into()))
     }
 }
 

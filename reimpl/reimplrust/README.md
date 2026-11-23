@@ -166,8 +166,9 @@ system`), so a tool that keeps a cache in the home directory needs that director
 the network if `network`, and a PID namespace of its own, so a timeout still kills everything it
 started.
 
-Each call asks first: the page shows it with Allow, Always allow and Deny, and a denied call (or one
-left unanswered for ten minutes) gets an error result the model sees. Always allowed tools are kept
+Each call asks first: the page shows it with Allow, Always allow and Deny, and waits for an answer
+however long that takes (a page opened later shows it too), or until the turn is stopped; a denied
+call gets an error result the model sees. Always allowed tools are kept
 in the session's settings; the page's tool list toggles them. A call has `--tool-timeout` seconds
 (600 by default): bash kills a command still running then, with what it started, and an MCP call
 that runs out is cancelled without holding up the server's next call; a server that stops starts

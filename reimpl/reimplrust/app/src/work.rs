@@ -20,9 +20,6 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, pani
 /// A message from `who` of `text`, as the log keeps it.
 pub fn said(who: &str, text: String) -> Value { obj! {"participant" => who, "content" => vec![obj! {"type" => "text", "text" => text}]} }
 
-/// How long a call waits for the user's answer before it's denied.
-pub const APPROVAL_WAIT: Duration = Duration::from_secs(600);
-
 /// A denied call's result.
 pub const DENIED: &str = "the user didn't allow this call";
 
@@ -661,7 +658,8 @@ impl Worker<'_> {
 
     /// Whether the user lets a call run. A tool that doesn't ask, or that the session always allows,
     /// runs at once (and a call to no tool fails at once); otherwise the hub asks the pages and decides
-    /// by a page's answer. No answer within APPROVAL_WAIT is a denial.
+    /// by a page's answer, however long that takes (a page that comes in later asks again), or until the
+    /// user stops the turn.
     fn approve(&self, setup: &Setup, call: &Value) -> Result<(), String> {
         let (id, tool) = (call["id"].as_str().unwrap_or(""), call["name"].as_str().unwrap_or(""));
         if !setup.tools.asking().contains(&tool) || self.app.profile(self.name)?.allow.contains(tool) {
@@ -669,17 +667,17 @@ impl Worker<'_> {
         }
         let (answer, answered) = channel();
         self.tell(Msg::Ask { call: Asking { id: id.into(), tool: tool.into(), input: call["input"].clone(), agent: None }, answer });
-        answered.recv_timeout(APPROVAL_WAIT).unwrap_or_else(|_| Err(DENIED.into())).map(drop)
+        answered.recv().unwrap_or_else(|_| Err(DENIED.into())).map(drop)
     }
 
     /// Questions for the user (tools/ask.rs): the hub asks the pages, whatever the session always
     /// allows, and the result is what the user answered, or that they declined (or that the turn was
-    /// stopped); no answer within APPROVAL_WAIT is a decline.
+    /// stopped), however long they take.
     fn ask_user(&self, call: &Value) -> Value {
         let (answer, answered) = channel();
         let asking = Asking { id: call["id"].as_str().unwrap_or("").into(), tool: ask::NAME.into(), input: call["input"].clone(), agent: None };
         self.tell(Msg::Ask { call: asking, answer });
-        let outcome = match answered.recv_timeout(APPROVAL_WAIT).unwrap_or_else(|_| Err(DENIED.into())) {
+        let outcome = match answered.recv().unwrap_or_else(|_| Err(DENIED.into())) {
             Ok(given) => Ok(ask::told(&given).into()),
             Err(why) if why == DENIED => Err(ask::DECLINED.into()),
             Err(why) => Err(why.into()),
