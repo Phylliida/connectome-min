@@ -4,7 +4,7 @@
 //! carry an x-connectome header (another site's page can't send one without a CORS preflight, which
 //! this server never approves), since a POST can change where the key goes.
 
-use crate::{boards, channels::{self, Post}, claude::{self, Limits}, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, work::Setup, App};
+use crate::{boards, channels::{self, Post}, claude::{self, Limits}, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
 use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
@@ -89,6 +89,8 @@ pub fn handle(app: &App, mut stream: TcpStream) -> io::Result<()> {
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "presets"]) => app.ask(|reply| Routed::Preset(body.clone(), reply)).map(|all| Some(all.shown())),
+        ("POST", ["api", "transcription"]) => app.ask(|reply| Routed::Transcription(body.clone(), reply)).map(|all| Some(all.shown())),
+        ("POST", ["api", "transcription", "open"]) => transcription::open(app).map(Some),
         ("POST", ["api", "sessions"]) => create(app, &body).map(Some),
         ("POST", ["api", "folders"]) => Ok(Some(Value::from(folders(body["path"].as_str().unwrap_or(""))))),
         ("GET", ["api", "channels"]) => Ok(Some(channels::listing(app))),

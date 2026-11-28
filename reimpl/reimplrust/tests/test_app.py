@@ -96,6 +96,8 @@ class Mock(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == '/kv/splice':
             return self.splice()
+        if self.path.startswith('/v1/jwts'):
+            return self.jwt()
         if self.path != '/v1/messages':
             return self.problem(f'no endpoint {self.path}')
         if self.headers.get('transfer-encoding') != 'chunked':
@@ -260,6 +262,14 @@ class Mock(BaseHTTPRequestHandler):
             self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n' if chunked else data)
         if chunked:
             self.wfile.write(b'0\r\n\r\n')
+
+    def jwt(self):
+        """Speechmatics' temporary keys: one for the API key speech-key, each named by its number."""
+        asked = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        seen['jwts'] = seen.get('jwts', []) + [(self.path, self.headers.get('authorization'), asked)]
+        if self.headers.get('authorization') != 'Bearer speech-key':
+            return self.answer(401, {'detail': 'Unauthorized'})
+        self.answer(201, {'key_value': f'short-{len(seen["jwts"])}'})
 
     def problem(self, text):
         seen['problems'].append(text)
@@ -1298,6 +1308,41 @@ def drafted(port, root):
         raise SystemExit('a draft that can\'t be read did not start empty')
 
 
+def transcribed(port, root, base):
+    """Record's server side (transcription.rs): without a key it says to add one; a key saved, never
+    blank, the page sees only as there being one, in a file only its user can read, beside where a
+    first run says keys and the WebSocket are and its transcription_config; each open asks for a key
+    that lasts a minute, with the API key, where settings.json says, and gives the page the URL with it
+    and the transcription_config; a key Speechmatics refuses says so."""
+    def refused(path, body, words):
+        try:
+            call(port, path, body)
+        except urllib.error.HTTPError as error:
+            if error.code == 400 and words in json.loads(error.read())['error']:
+                return
+            raise
+        raise SystemExit(f'{path} took {body}')
+    if (shown := call(port, '/api/settings')['transcription']) != {'key': False}:
+        raise SystemExit(f'without a key, the transcription shows as {shown}')
+    refused('/api/transcription/open', {}, 'add a Speechmatics API key')
+    refused('/api/transcription', {'key': ' '}, 'a Speechmatics API key')
+    if (shown := call(port, '/api/transcription', {'key': 'wrong-key'})['transcription']) != {'key': True} or 'wrong-key' in json.dumps(call(port, '/api/settings')):
+        raise SystemExit(f'with a key, the transcription shows as {shown}')
+    path = Path(root, 'settings.json')
+    everything = json.loads(path.read_text())
+    first = {'key': 'wrong-key', 'url': 'wss://global.rt.speechmatics.com/v2', 'keys': 'https://mp.speechmatics.com/v1/jwts?type=rt',
+             'config': {'language': 'en', 'model': 'enhanced', 'diarization': 'speaker', 'enable_partials': True, 'max_delay': 2}}
+    if everything['transcription'] != first or os.stat(path).st_mode & 0o777 != 0o600:
+        raise SystemExit(f'settings.json has the transcription {everything["transcription"]}, mode {os.stat(path).st_mode & 0o777:o}')
+    everything['transcription'].update(keys=f'{base}/v1/jwts?type=rt', config={'language': 'cy', 'diarization': 'none'})
+    path.write_text(json.dumps(everything))
+    refused('/api/transcription/open', {}, 'HTTP 401')
+    call(port, '/api/transcription', {'key': ' speech-key '})
+    opened = call(port, '/api/transcription/open', {})
+    if opened != {'url': 'wss://global.rt.speechmatics.com/v2?jwt=short-2', 'config': {'language': 'cy', 'diarization': 'none'}} or seen['jwts'][-1] != ('/v1/jwts?type=rt', 'Bearer speech-key', {'ttl': 60}):
+        raise SystemExit(f'an open gave {opened}, after asking {seen["jwts"][-1]}')
+
+
 def foldered(port):
     """The folders offered as a workspace path is typed: those it can go on to, by name, hidden ones
     only once it starts one, never files, the first 100; none for a path without a /; ~/ the home
@@ -1735,6 +1780,7 @@ def chatted(turns, tls, ca, baseline) -> str:
                     raise
         presetted(port, root, ca)
         drafted(port, root)
+        transcribed(port, root, f'https://localhost:{mock_port}')
         foldered(port)
         Path(root, 'old').mkdir()                                       # a session without settings has none to run with
         if 'session_settings.json' not in (call(port, '/api/s/old')['problem'] or '') or call(port, '/api/s/old/messages') != []:

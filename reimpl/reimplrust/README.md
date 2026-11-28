@@ -56,6 +56,22 @@ load anything; its math (`$…$` or `\(…\)` inline, `$$…$$` or `\[…\]` dis
 own fonts, and highlight.js colors its code blocks. These, jsdiff for edits' diffs, Preact and htm
 are in `app/vendor/` as published, built in.
 
+The page's Record button, beside Send and Continue, writes what the microphone hears into the message
+box as it's heard, and never sends it: you send it, or any part of it, when you choose, and the
+recording goes on into the emptied box. The page streams the microphone (16-bit samples at the
+browser's rate, a tenth of a second at a time) to Speechmatics' real-time API itself, on a key that
+lasts a minute, which the server asks Speechmatics for with the API key in settings.json (`POST
+/api/transcription/open`, `transcription.rs`), so the API key never reaches the page; a session
+started on the short key goes on past its minute. Each piece Speechmatics finishes goes on the end of
+the session's draft: into the box if the page shows that session (the cursor staying where it is),
+else into its draft.json, so the recording goes on into its session while the page shows another.
+Each new speaker starts a paragraph with Speechmatics' label for them (`S1: …`, `UU` unknown), as
+does the first piece in an empty box. A line above the box shows how long it has recorded and what
+Speechmatics hears but hasn't finished. A connection that drops after working for 10 s is made
+again, the audio waiting meanwhile, and its speaker labels start again; one that fails sooner, or
+after an error, ends the recording, saying why. Stop turns the microphone off at once, and
+Speechmatics finishes what it heard. Without a key, Record opens Settings on its Transcription tab.
+
 The page also shows what a session's requests have used, from the session's `costs.jsonl`
 (`costs.rs`): a record for each step's reply and each round of memories, `{id, for, used, total}`.
 `used` is `{cost, input, cached, output}`: dollars as the provider reports them (OpenRouter does, in
@@ -89,8 +105,15 @@ since one holds the keys:
   page offers the folders it can go on to, from `POST /api/folders`); the page's Settings, on its
   Presets tab, edits a preset's main fields as a session's are edited and refused, adds one as a
   copy of another, and deletes them, all but `default`, and changing one changes no session made
-  before; `sandbox`, what a sandboxed command sees; and `search`, a SearXNG
-  server's address (say `http://10.0.0.139:8288`), which gives sessions the `web_search` tool. The
+  before; `sandbox`, what a sandboxed command sees; `search`, a SearXNG
+  server's address (say `http://10.0.0.139:8288`), which gives sessions the `web_search` tool; and
+  `transcription`, Speechmatics' real-time transcription, which the Record button uses: its API `key`
+  (the page's Settings sets it, on its Transcription tab), `keys`, where keys that last a minute come
+  from (`https://mp.speechmatics.com/v1/jwts?type=rt`), `url`, the WebSocket the page opens with one
+  (`wss://global.rt.speechmatics.com/v2`), and `config`, Speechmatics' `transcription_config` as it is
+  (by default English, its enhanced model, speaker labels, and pieces as they're heard, each finished
+  within 2 s: `{"language": "en", "model": "enhanced", "diarization": "speaker", "enable_partials":
+  true, "max_delay": 2}`). The
   first run writes it with a provider named `default` for `https://api.anthropic.com` without a key,
   which the page then asks for, listing `claude-sonnet-5-5`, and a preset named `default` for a window of 210k tokens,
   30k of them reserved for the reply (and its reasoning: a reply that reaches its reserve stops
@@ -448,7 +471,7 @@ Tests:
 ```sh
 cargo test                  # unit tests of the JavaScript and Python arithmetic the ports share
 python3 tests/test_rust.py  # every compile, request and file record the same as reimplclean2's, handoffs both ways, the planner
-python3 tests/test_app.py   # the app against mock APIs over HTTPS, its parts at once: chat, memories, forks, settings, presets (and settings.json from before them), certificates, bash, its sandbox, approvals, timeouts and tools through fake MCP servers, flat memory, the gateway, Claude Code sessions through a fake of it (fake_claude.py), their requests folded in the gateway to a model that checks preserved thinking
+python3 tests/test_app.py   # the app against mock APIs over HTTPS, its parts at once: chat, memories, forks, settings, presets (and settings.json from before them), transcription keys, certificates, bash, its sandbox, approvals, timeouts and tools through fake MCP servers, flat memory, the gateway, Claude Code sessions through a fake of it (fake_claude.py), their requests folded in the gateway to a model that checks preserved thinking
 python3 tests/mutants.py tests/test_app.py app/src/work.rs=mutants.json   # mutation testing, each mutant in a copy of its own, many at once
 ```
 

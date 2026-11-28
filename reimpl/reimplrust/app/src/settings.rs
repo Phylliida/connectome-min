@@ -16,6 +16,7 @@ pub struct Settings {
     pub presets: BTreeMap<String, SessionSettings>,
     pub sandbox: Sandbox,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub search: Option<String>, // a SearXNG server, which web_search asks
+    #[serde(default)] pub transcription: Transcription,
 }
 
 impl Settings {
@@ -28,14 +29,22 @@ impl Settings {
         let config = Config { summary_participant: "assistant".into(), head_window_tokens: 10000.0, recent_window_tokens: 20000.0, target_chunk_tokens: 15000.0, min_merge_memories: 3, compression_max_tokens: Some(20000.0), ..Config::default() };
         let providers = BTreeMap::from([("default".into(), Provider { base, key: String::new(), models: vec![defaults.model.clone()], command: None })]);
         let preset = SessionSettings { window: 210000.0, reserve: 30000.0, fold_above: 85000.0, fold_to: 65000.0, config, ..defaults };
-        Settings { providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None }
+        Settings { providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None, transcription: Transcription::default() }
     }
 
-    /// The settings as the page sees them: the providers, never a key, only whether there is one; and
-    /// the presets.
+    /// The settings as the page sees them: the providers, never a key, only whether there is one; the
+    /// presets; and the transcription, again only whether it has a key.
     pub fn shown(&self) -> Value {
         let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "models" => p.models.clone(), "command" => p.command.clone()}));
-        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON")}
+        let transcription = obj! {"key" => !self.transcription.key.is_empty()};
+        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription}
+    }
+
+    /// The transcription's API key set to what `v` gives, which mustn't be blank.
+    pub fn transcribe(&mut self, v: &Value) -> Result<(), String> {
+        let key = v["key"].as_str().map(str::trim).filter(|k| !k.is_empty()).ok_or("a Speechmatics API key")?;
+        self.transcription.key = key.into();
+        Ok(())
     }
 
     /// A provider added, or its base URL or key changed, by what `v` gives that isn't blank, and its
@@ -89,6 +98,20 @@ pub struct Provider {
     // a Claude Code provider: how to run Claude Code, say ["claude"]; its sessions take their turns in
     // it (claude.rs), and `base` and `key` go unused
     #[serde(default, skip_serializing_if = "Option::is_none")] pub command: Option<Vec<String>>,
+}
+
+/// Speechmatics' real-time transcription, which the page's Record button streams the microphone to
+/// (transcription.rs): the API `key`, which asks `keys` for one that lasts a minute, the page then
+/// opening `url` with that; and `config`, Speechmatics' transcription_config as it is, which the page
+/// asks for (by default English, its enhanced model, a label for each speaker, and pieces as they're
+/// heard, each finished within 2 s).
+#[derive(Clone, Serialize, Deserialize, SmartDefault)]
+#[serde(default)]
+pub struct Transcription {
+    pub key: String,
+    #[default("wss://global.rt.speechmatics.com/v2")] pub url: String,
+    #[default("https://mp.speechmatics.com/v1/jwts?type=rt")] pub keys: String,
+    #[default(obj! {"language" => "en", "model" => "enhanced", "diarization" => "speaker", "enable_partials" => true, "max_delay" => 2})] pub config: Value,
 }
 
 /// What a sandboxed command sees besides its workspace: the paths in `ro` that exist, read-only, and

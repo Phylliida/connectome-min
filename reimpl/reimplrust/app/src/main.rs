@@ -29,6 +29,7 @@ mod hub;
 mod llm;
 mod settings;
 mod tools;
+mod transcription;
 mod work;
 
 use crate::{settings::{SessionSettings, Settings}, tools::mcp};

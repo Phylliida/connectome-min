@@ -241,6 +241,11 @@ form textarea { resize: vertical; min-height: 42px; }
 #text { resize: none; max-height: 50vh; }   /* as tall as what's in it (fit), then it scrolls */
 #say, #post { align-items: stretch; }   /* its buttons as tall as the message box, which the user can make taller */
 #status { color: var(--muted); font-size: 12px; padding: 0 16px 8px; min-height: 18px; }
+#record.on { color: #fff; background: var(--warn); border-color: var(--warn); }   /* recording */
+#recording { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--muted); padding: 0 16px 6px; }
+#recording .dot { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
+#recording .partial { color: var(--ink); font-style: italic; }   /* heard, not finished yet */
+@keyframes pulse { 50% { opacity: .25; } }
 
 /* the messages queued for after the turn running, above the message box */
 #queued { display: flex; flex-direction: column; gap: 4px; padding: 0 16px 6px; }
@@ -290,6 +295,7 @@ const current = () => channel() == null && board() == null ? opened() : '';   //
 let state = null;   // the session as the server has it (a global the browser tests read)
 const page = {
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
+  transcription: {},                      // whether the transcription (Record) has a key: {key}
   folders: [],                            // the folders a workspace path being typed can go on to (offer)
   board: null,                            // the board the page shows, as the server last read it (refresh)
   task: null,                             // the task open in its dialog: {file, data (as the server last read it), error}
@@ -429,7 +435,7 @@ const App = () => {
     <aside hidden=${!page.panels.left}>
       <div class="top">
         <button id="new-session" class="new" onClick=${creating}>New session</button>
-        <button id="open-settings" class="icon" title="Settings: providers and presets" aria-label="Settings" onClick=${opening}>${ICONS.gear()}</button>
+        <button id="open-settings" class="icon" title="Settings: providers, presets and transcription" aria-label="Settings" onClick=${() => opening()}>${ICONS.gear()}</button>
       </div>
       ${page.providers.length > 0 && !page.providers.some(ready) && html`<small class="nokey">Add a provider's API key in Settings to chat.</small>`}
       <h2>Sessions</h2>
@@ -445,6 +451,7 @@ const App = () => {
       ${b != null ? html`<${BoardView} />` : c != null ? html`<${Posts} />` : html`<${Log} />`}
       <div id="status" class=${warn ? 'warn' : ''}>${line}</div>
       ${b == null && c == null && html`<${QueuedList} />`}
+      <${Recording} />
       ${b != null ? null : c != null ? html`<${PostForm} key=${c} />` : html`<${SayForm} key=${current()} />`}
     </section>
     <aside id="memory" hidden=${!page.panels.right}>
@@ -796,14 +803,15 @@ function creating() {
 // whether sessions can chat on a provider: it has a key, or it's Claude Code (a command), which logs in itself
 const ready = (p) => p.key || p.command;
 
-// the settings, in a dialog in the middle of the page (page.settings), on two tabs: the providers, a
-// card per provider sessions choose from, then one that adds a provider; and the presets (Presets)
+// the settings, in a dialog in the middle of the page (page.settings), on three tabs: the providers, a
+// card per provider sessions choose from, then one that adds a provider; the presets (Presets); and the
+// transcription (Transcription)
 function Settings() {
   const open = page.settings, keyless = !page.providers.some(ready);
   const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; draw(); }}>${title}</button>`;
   return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
-    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}</div>
-    ${open.tab === 'presets' ? html`<${Presets} />` : html`
+    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}</div>
+    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : html`
       <small>${keyless ? 'Add a provider\'s API key to chat. DeepSeek: https://api.deepseek.com/anthropic, OpenRouter: https://openrouter.ai/api/v1' : 'A session runs on a provider\'s API, or in Claude Code, on one of the models it lists.'}</small>
       ${page.providers.map((p) => html`<${Provider} key=${p.name} p=${p} />`)}
       <${Provider} key=${'new-' + open.made} />`}
@@ -843,6 +851,28 @@ function Presets() {
     <form class="card settings adding" id="new-preset" onSubmit=${copy}>
       <label>New preset, a copy of ${chosen} <input name="name" required placeholder="its name" /></label>
       <div class="buttons"><button class="primary">Add preset</button></div>
+    </form>`;
+}
+
+// the transcription's card (Transcription in settings.rs): its Speechmatics API key, which the page never
+// sees, saved by its button; the rest is settings.json's
+function Transcription() {
+  const open = page.settings;
+  const save = async (e) => {
+    e.preventDefault();
+    try {
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/transcription', { key: e.target.elements.key.value }));
+      open.notes.transcription = 'Saved.';
+      e.target.reset();   // the key blank again
+    } catch (err) { open.notes.transcription = err.message; }
+    draw();
+  };
+  return html`
+    <small>Record streams the microphone to Speechmatics, and what it hears goes into the message box as it's heard, never sent. Its language, speaker labels and the rest are settings.json's transcription.config, as Speechmatics' transcription_config.</small>
+    <form class="card settings" id="transcription" onSubmit=${save}>
+      <h3>Speechmatics${!page.transcription.key && html`<small>no key</small>`}</h3>
+      <label>API key <input name="key" type="password" autocomplete="off" placeholder=${page.transcription.key ? 'unchanged if empty' : ''} /></label>
+      <div class="buttons"><small>${open.notes.transcription}</small><button class="primary">Save</button></div>
     </form>`;
 }
 
@@ -970,6 +1000,8 @@ function SayForm() {
     <textarea id="text" name="text" placeholder="Message (Enter sends, Shift+Enter for a new line)" onKeyDown=${enters} onInput=${(e) => { fit(e.target); saveDraft(current(), e.target.value); }}></textarea>
     <button class="icon send" title="Send (Enter)" aria-label="Send">${ICONS.send()}</button>
     <button type="button" id="continue" class="icon" title="Let the model go on, without a message" aria-label="Continue" onClick=${() => turn(null)}>${ICONS.go()}</button>
+    <button type="button" id="record" class=${recording ? 'icon on' : 'icon'} aria-pressed=${!!recording} disabled=${recording?.phase === 'stopping'} onClick=${record}
+      title=${recording ? 'Stop recording' : 'Record: what the microphone hears goes into the message box as it\'s heard, never sent'} aria-label=${recording ? 'Stop recording' : 'Record'}>${ICONS.mic()}</button>
     <button type="button" id="stop" class="icon stop" title="Stop the turn" aria-label="Stop" disabled=${!page.live} onClick=${stop}>${ICONS.stop()}</button>
   </form>`;
 }
@@ -985,8 +1017,9 @@ function fit(box) {
 
 // the buttons' pictures (each drawn anew where it's used), in the text's color: a paper plane
 // flying off (send), a step after a trail of dots (go on), a stop sign (stop), a lens (search), a fork
-// whose tines branch like a log does (fork), two sheets, one over the other (copy), a gear (settings),
-// and a bin with its lid tipped open (delete), and a chevron (a side hidden or shown)
+// whose tines branch like a log does (fork), two sheets, one over the other (copy), a microphone on its
+// stand (record), a gear (settings), and a bin with its lid tipped open (delete), and a chevron (a side
+// hidden or shown)
 const ICONS = {
   chevron: (to) => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d=${to === 'left' ? 'M15 5l-7 7 7 7' : to === 'down' ? 'M6 9l6 6 6-6' : 'M9 5l7 7-7 7'} /></svg>`,
@@ -1006,6 +1039,8 @@ const ICONS = {
     <circle cx="17" cy="4.6" r="1.8" fill="currentColor" stroke="none" /></svg>`,
   copy: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="8.5" y="8.5" width="12" height="12" rx="2" fill="currentColor" fill-opacity=".14" /><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" /></svg>`,
+  mic: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="9" y="2.5" width="6" height="11.5" rx="3" fill="currentColor" fill-opacity=".14" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4M8.5 21.5h7" /></svg>`,
   gear: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.14 5.05 10.44 2.12h3.12l.3 2.93A7.2 7.2 0 0 1 15.6 5.76l2.28-1.85 2.21 2.21-1.85 2.28a7.2 7.2 0 0 1 .71 1.74l2.93.3v3.12l-2.93.3a7.2 7.2 0 0 1-.71 1.74l1.85 2.28-2.21 2.21-2.28-1.85a7.2 7.2 0 0 1-1.74.71l-.3 2.93h-3.12l-.3-2.93a7.2 7.2 0 0 1-1.74-.71l-2.28 1.85-2.21-2.21 1.85-2.28a7.2 7.2 0 0 1-.71-1.74l-2.93-.3v-3.12l2.93-.3a7.2 7.2 0 0 1 .71-1.74L3.91 6.12l2.21-2.21L8.4 5.76a7.2 7.2 0 0 1 1.74-.71z" fill="currentColor" fill-opacity=".14" />
     <circle cx="12" cy="12" r="2.9" /></svg>`,
@@ -1456,7 +1491,7 @@ async function member(name, change) {
 }
 
 async function loadSettings() {
-  ({ providers: page.providers, presets: page.presets } = await api('/api/settings'));
+  ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/settings'));
   redraw();
 }
 
@@ -1527,9 +1562,9 @@ function fold(workspace, folded) {
   redraw();
 }
 
-// the settings dialog opened on its providers, the providers and presets as settings.json has them now
-function opening() {
-  page.settings = { tab: 'providers', notes: {}, made: 0, preset: null, picked: null, note: '' };
+// the settings dialog opened on its providers (or `tab`), the settings as settings.json has them now
+function opening(tab = 'providers') {
+  page.settings = { tab, notes: {}, made: 0, preset: null, picked: null, note: '' };
   draw();
   loadSettings();
 }
@@ -1539,7 +1574,7 @@ function opening() {
 async function provide(card, body) {
   const open = page.settings;
   try {
-    ({ providers: page.providers, presets: page.presets } = await api('/api/settings', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/settings', body));
     open.notes[card] = '';
     open.notes[body.name.trim()] = 'Saved.';
     if (!card) open.made++;
@@ -1554,7 +1589,7 @@ async function provide(card, body) {
 async function changePreset(body) {
   const open = page.settings ?? {};   // the dialog may have closed before a pause's save (tune)
   try {
-    ({ providers: page.providers, presets: page.presets } = await api('/api/presets', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/presets', body));
     open.note = 'Saved.';
     return true;
   } catch (err) {
@@ -1665,6 +1700,163 @@ async function copy(text, button) {
   } catch (err) { fail(err); }
 }
 
+// the recording, while there is one (record): the microphone streamed to Speechmatics, on a key the
+// server gets it (transcription.rs), and each piece Speechmatics finishes added to the end of the draft
+// of the session it started in (draft, which saveDraft keeps as the draft is saved, so it goes on there
+// while the page shows another session), never sent. Its phase: connecting, recording, reconnecting
+// (after a drop) or stopping (Speechmatics finishing what it heard); the audio waits in `queue` until
+// it's recording. And what's heard but not finished yet (partial), Speechmatics' last warning, the
+// speaker last labeled, and whether the next piece starts a paragraph (fresh) or goes on from one that
+// attaches to it (glued)
+let recording = null;
+
+// the microphone as 16-bit samples, a tenth of a second at a time, at the rate the browser takes it
+const PCM = `registerProcessor('pcm', class extends AudioWorkletProcessor {
+  size = Math.round(sampleRate / 10); samples = new Int16Array(this.size); filled = 0;
+  process([input]) {
+    for (const x of input[0] ?? []) {
+      this.samples[this.filled++] = Math.max(-1, Math.min(1, x)) * 0x7fff;
+      if (this.filled < this.size) continue;
+      this.port.postMessage(this.samples.buffer, [this.samples.buffer]);   // handed over, which empties this.samples
+      [this.samples, this.filled] = [new Int16Array(this.size), 0];
+    }
+    return true;
+  }
+});`;
+
+// Record: a recording into the session shown, going on from what's in its box (without a key, the
+// settings open where it goes); or the one there is stopped
+async function record() {
+  if (recording) return stopRecording();
+  if (!page.transcription.key) return opening('transcription');
+  const rec = recording = { session: current(), draft: document.getElementById('text').value, phase: 'connecting', queue: [], seq: 0,
+    partial: '', warning: '', error: null, speaker: null, fresh: true, glued: false, since: performance.now(), clock: setInterval(draw, 1000),
+    audio: new AudioContext() };   // made at the click: a browser holds back audio a page starts on its own
+  draw();
+  try {
+    rec.media = await navigator.mediaDevices.getUserMedia({ audio: true });
+    await rec.audio.audioWorklet.addModule(URL.createObjectURL(new Blob([PCM], { type: 'text/javascript' })));
+    const pcm = new AudioWorkletNode(rec.audio, 'pcm');
+    pcm.port.onmessage = (e) => rec.phase === 'recording' ? send(rec, e.data) : rec.queue.push(e.data);
+    rec.audio.createMediaStreamSource(rec.media).connect(pcm).connect(rec.audio.destination);   // silent (it writes nothing), but on the way out every browser runs it
+    rec.audio.resume();
+  } catch (err) { return endRecording(rec, `the microphone: ${err.message}`); }
+  if (recording === rec) connect(rec); else micOff(rec);   // stopped while the browser asked for the microphone
+}
+
+// a connection to Speechmatics, asking for the transcription settings.json's transcription.config says,
+// the audio as it comes once it has started. One that drops after working a while is made again, with
+// new speaker labels; one that fails sooner, or after saying why, ends the recording
+async function connect(rec) {
+  let opened;
+  try { opened = await api('/api/transcription/open', {}); } catch (err) { return endRecording(rec, err.message); }
+  if (recording !== rec) return;
+  const socket = rec.socket = new WebSocket(opened.url);
+  rec.error = null;
+  socket.onopen = () => socket.send(JSON.stringify({ message: 'StartRecognition', audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: rec.audio.sampleRate }, transcription_config: opened.config }));
+  socket.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    switch (m.message) {
+      case 'RecognitionStarted':
+        [rec.phase, rec.started, rec.seq] = ['recording', performance.now(), 0];
+        rec.queue.splice(0).forEach((samples) => send(rec, samples));
+        break;
+      case 'AddPartialTranscript': rec.partial = m.metadata.transcript; break;
+      case 'AddTranscript':
+        rec.partial = '';
+        hear(rec, m.results);
+        break;
+      case 'Warning': rec.warning = m.reason; break;
+      case 'Error': rec.error = `${m.type}: ${m.reason}`; break;   // the connection then closes
+      case 'EndOfTranscript': socket.close(); break;
+      default: return;   // Info, AudioAdded
+    }
+    draw();
+  };
+  socket.onclose = (e) => {
+    if (rec.phase === 'stopping') return endRecording(rec, rec.error);
+    if (rec.phase === 'recording' && performance.now() - rec.started > 10000) {
+      [rec.phase, rec.partial, rec.speaker] = ['reconnecting', '', null];
+      draw();
+      return setTimeout(() => connect(rec), 1000);
+    }
+    endRecording(rec, rec.error ?? `Speechmatics closed the connection (${e.code}${e.reason ? ': ' + e.reason : ''})`);
+  };
+}
+
+function send(rec, samples) {
+  rec.socket.send(samples);
+  rec.seq++;
+}
+
+// the recording stopped: the microphone off at once, and Speechmatics told the audio has ended, so it
+// finishes what it heard (EndOfTranscript, after which the connection closes), given 10 s; before it
+// has started there's nothing to finish
+function stopRecording() {
+  const rec = recording, was = rec.phase;
+  if (was === 'stopping') return;
+  rec.phase = 'stopping';
+  micOff(rec);
+  if (was !== 'recording') return endRecording(rec, null);
+  rec.socket.send(JSON.stringify({ message: 'EndOfStream', last_seq_no: rec.seq }));
+  setTimeout(() => rec.socket.close(), 10000);
+  draw();
+}
+
+// the recording over: the microphone off, its connection closed, and why, if it ended unasked
+function endRecording(rec, why) {
+  if (recording !== rec) return;
+  recording = null;
+  clearInterval(rec.clock);
+  micOff(rec);
+  if (rec.socket?.readyState < WebSocket.CLOSING) rec.socket.close();
+  if (why) page.error = `The recording stopped: ${why}`;
+  draw();
+}
+
+function micOff(rec) {
+  rec.media?.getTracks().forEach((track) => track.stop());
+  if (rec.audio && rec.audio.state !== 'closed') rec.audio.close();
+}
+
+// a piece Speechmatics finished (its results: words, punctuation and entities, each with its speaker
+// under diarization) added to the end of the recording's draft, and its box if the page shows it: each
+// after a space, but not punctuation that attaches to what's before it, or what follows one that
+// attaches to the next; the recording's first, the first in an empty box (as after a send) and each new
+// speaker's a paragraph of its own, labeled with its speaker (S1, S2, …; UU unknown)
+function hear(rec, results) {
+  let text = rec.draft;
+  for (const r of results) {
+    const { content, speaker } = r.alternatives?.[0] ?? {};
+    if (content == null) continue;
+    if (rec.fresh || !text.trim() || (speaker && speaker !== rec.speaker && r.type !== 'punctuation')) {
+      text = text.trimEnd();
+      text += (text ? '\n\n' : '') + (speaker ? `${speaker}: ` : '') + content;
+      [rec.fresh, rec.speaker] = [false, speaker];
+    } else text += (rec.glued || ['previous', 'both'].includes(r.attaches_to) ? '' : ' ') + content;
+    rec.glued = ['next', 'both'].includes(r.attaches_to);
+  }
+  saveDraft(rec.session, text);
+  const box = current() === rec.session && document.getElementById('text');
+  if (!box) return;
+  const [start, end, typing] = [box.selectionStart, box.selectionEnd, document.activeElement === box];
+  box.value = text;
+  fit(box);
+  if (typing) box.setSelectionRange(start, end); else box.scrollTop = box.scrollHeight;   // where the user is, or the newest
+}
+
+// the recording's line above the message box: what it's doing and for how long, into which session if
+// the page shows another, Speechmatics' last warning, and what it's heard but not finished
+function Recording() {
+  if (!recording) return null;
+  const { phase, session, since, warning, partial } = recording, seconds = Math.floor((performance.now() - since) / 1000);
+  const into = session === current() ? '' : ` into ${session}'s message box`;
+  const doing = { connecting: `Connecting${into}…`, recording: `Recording${into} · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
+    reconnecting: `Reconnecting${into}…`, stopping: 'Finishing the transcript…' }[phase];
+  return html`<div id="recording"><span class="dot"></span><span>${doing}${warning && ` · ${warning}`}</span>
+    ${partial && html`<span class="partial">${partial.length > 200 ? '…' + partial.slice(-200) : partial}</span>`}</div>`;
+}
+
 // a page's answer whether a call may run: its buttons go, and the turn shows the answer until it goes on
 async function approve(id, answer, given = {}) {
   page.live?.asked.delete(id);
@@ -1703,6 +1895,7 @@ async function earlier() {
 const drafts = new Map();   // the text to save next, by session
 let draftSaving = false;
 async function saveDraft(name, text) {
+  if (recording?.session === name) recording.draft = text;
   drafts.set(name, text);
   if (draftSaving) return;
   draftSaving = true;
@@ -1715,8 +1908,10 @@ async function saveDraft(name, text) {
 }
 
 // a session's draft in its message box as the page opens the session, unless the user has typed there
-// already
+// already; the recording's, if it's recording into it, as the recording has it (newer than what the
+// server read, while its saves are on their way)
 function restore(text) {
+  if (recording?.session === current()) text = recording.draft;
   draw();   // the box drawn now, the session's own (SayForm's key), so it's the one found here
   const box = document.getElementById('text');
   if (box && !box.value && text) {
