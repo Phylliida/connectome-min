@@ -27,7 +27,8 @@ autobiographical compaction) and a web app around it.
   session nor a context is held in memory.
 - `connectome/src/bin/replay.rs`: replays a scripted session, for the tests.
 - `app/`: `connectome-web`, a chat with a model whose context the library manages, in one web page
-  that shows the memory pyramid and what the context shows, and forks a session at any message. It
+  that shows the memory pyramid and what the context shows, forks a session at any message, and
+  copies any bubble as written (a reply's markdown and math as the model wrote them). It
   speaks the Anthropic Messages API (Anthropic, DeepSeek at `https://api.deepseek.com/anthropic`,
   OpenRouter at `https://openrouter.ai/api/v1`), each request body streaming in chunks straight from
   the session's files, over ureq with TLS compiled in (rustls, ring, and Mozilla's root

@@ -157,15 +157,20 @@ h2 .add { padding: 0 7px; font-size: 14px; line-height: 20px; color: var(--muted
 .msg.more { margin-top: 0; }
 .msg.more > .who, #reply.empty { display: none; }
 .msg[data-who="user"]:not(.results) { display: flex; flex-direction: column; align-items: flex-end; }
-.msg[data-who="user"]:not(.results) .bubble { max-width: 85%; }
+.msg[data-who="user"]:not(.results) > .block { max-width: 85%; }
 .msg.heard .bubble { border-left: 3px solid var(--tail); }   /* from the session's partner: how it came, what it says, what it ran */
 .bubble .head, .bubble .ran { font-size: 12px; color: var(--muted); white-space: normal; }
 .bubble .head { margin-bottom: 4px; }
 .bubble .ran { margin-top: 6px; }
-.msg > button { position: absolute; top: 0; right: 0; padding: 2px 5px; display: none; color: var(--muted); }
-.msg > button svg { width: 17px; height: 17px; }
-.msg[data-who="user"] > button { right: auto; left: 0; }
-.msg:hover > button { display: block; }
+.msg > button, .block > .copy { position: absolute; top: 0; right: 0; padding: 2px 5px; display: none; color: var(--muted); }
+.msg > button svg, .block > .copy svg { width: 17px; height: 17px; }
+.msg[data-who="user"] > button, .msg[data-who="user"] .block > .copy { right: auto; left: 0; }
+.msg:hover > button, .block:hover > .copy { display: block; }
+.block { position: relative; }   /* a bubble, its copy button in its corner as the mouse is over it */
+.msg > button + .block { position: static; }   /* the first's in the message's corner, beside the fork: the fork's 17px picture, 5px padding each side and its border, 29px, then 3px */
+.msg > button + .block > .copy { right: 32px; }
+.msg[data-who="user"] > button + .block > .copy { left: 32px; }
+.block > .copy[data-copied] { color: var(--tail); border-color: var(--tail); }   /* for a second after it copies */
 .fold { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin: 14px 0 2px; }
 .fold::before, .fold::after { content: ''; flex: 1; border-top: 1px dashed var(--line); }
 .bubble, .thinking, .tool { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 0 0 6px; }
@@ -649,11 +654,11 @@ function Members() {
 }
 
 // the channel's posts, oldest first: who posted each (a session, a link to it; or the user, on the
-// right), then its text, a session's as markdown
+// right), then its text, a session's as markdown, which copies as written
 function Posts() {
   const rows = page.posts.map((p) => html`<div class="msg post" key=${p.id} data-id=${p.id} data-who=${p.from ?? 'user'}>
     <div class="who">${p.from ? html`<a href="#${p.from}">${p.from}</a>` : 'you'}</div>
-    ${p.from ? html`<div class="bubble md" data-kind="text" dangerouslySetInnerHTML=${{ __html: markdown(p.text) }} />` : html`<div class="bubble" data-kind="text">${p.text}</div>`}
+    <${Block} text=${p.text}>${p.from ? html`<div class="bubble md" data-kind="text" dangerouslySetInnerHTML=${{ __html: markdown(p.text) }} />` : html`<div class="bubble" data-kind="text">${p.text}</div>`}</${Block}>
   </div>`);
   return html`<div id="log">${rows.length ? rows : html`<div class="earlier">No posts yet. A post goes to each session in the channel that has inputs on.</div>`}</div>`;
 }
@@ -980,8 +985,8 @@ function fit(box) {
 
 // the buttons' pictures (each drawn anew where it's used), in the text's color: a paper plane
 // flying off (send), a step after a trail of dots (go on), a stop sign (stop), a lens (search), a fork
-// whose tines branch like a log does (fork), a gear (settings), and a bin with its lid tipped open
-// (delete), and a chevron (a side hidden or shown)
+// whose tines branch like a log does (fork), two sheets, one over the other (copy), a gear (settings),
+// and a bin with its lid tipped open (delete), and a chevron (a side hidden or shown)
 const ICONS = {
   chevron: (to) => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d=${to === 'left' ? 'M15 5l-7 7 7 7' : to === 'down' ? 'M6 9l6 6 6-6' : 'M9 5l7 7-7 7'} /></svg>`,
@@ -999,6 +1004,8 @@ const ICONS = {
     <path d="M12 22v-8.5M12 13.5c0-3.2-5-3.4-5-7M12 13.5c0-3.2 5-3.4 5-7M12 13.5V6.5" />
     <circle cx="7" cy="4.6" r="1.8" fill="currentColor" stroke="none" /><circle cx="12" cy="4.2" r="1.8" fill="currentColor" stroke="none" />
     <circle cx="17" cy="4.6" r="1.8" fill="currentColor" stroke="none" /></svg>`,
+  copy: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="8.5" y="8.5" width="12" height="12" rx="2" fill="currentColor" fill-opacity=".14" /><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" /></svg>`,
   gear: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.14 5.05 10.44 2.12h3.12l.3 2.93A7.2 7.2 0 0 1 15.6 5.76l2.28-1.85 2.21 2.21-1.85 2.28a7.2 7.2 0 0 1 .71 1.74l2.93.3v3.12l-2.93.3a7.2 7.2 0 0 1-.71 1.74l1.85 2.28-2.21 2.21-2.28-1.85a7.2 7.2 0 0 1-1.74.71l-.3 2.93h-3.12l-.3-2.93a7.2 7.2 0 0 1-1.74-.71l-2.28 1.85-2.21-2.21 1.85-2.28a7.2 7.2 0 0 1-.71-1.74l-2.93-.3v-3.12l2.93-.3a7.2 7.2 0 0 1 .71-1.74L3.91 6.12l2.21-2.21L8.4 5.76a7.2 7.2 0 0 1 1.74-.71z" fill="currentColor" fill-opacity=".14" />
     <circle cx="12" cy="12" r="2.9" /></svg>`,
@@ -1046,8 +1053,8 @@ function FoldLine({ fold: { from, into, saved }, live }) {
 // whether two components' props are the same: each the same value, or arrays of the same values
 const same = (a, b) => Object.keys({ ...a, ...b }).every((k) => a[k] === b[k] || (Array.isArray(a[k]) && Array.isArray(b[k]) && a[k].length === b[k].length && a[k].every((x, i) => x === b[k][i])));
 
-// a message of the log, each block a bubble of its own (the user's on the right), drawn again only when
-// what it shows changes: its calls' results, and which of them wait for an answer
+// a message of the log, each block a bubble of its own (the user's on the right) that copies as written
+// (Block), drawn again only when what it shows changes: its calls' results, and which of them wait for an answer
 class Message extends Component {
   shouldComponentUpdate(next) { return !same(this.props, next); }
 
@@ -1067,8 +1074,25 @@ class Message extends Component {
     return html`<div class=${'msg' + (all ? ' results' : '') + (more ? ' more' : '') + (heard ? ' heard' : '')} data-id=${m.id} data-who=${m.participant} hidden=${hidden}>
       <div class="who">${m.participant}${all ? ' · tool results' : ''}</div>
       <button class="icon" data-fork=${m.id} title="Fork the session here" aria-label="Fork here" onClick=${() => fork(m.id)}>${ICONS.fork()}</button>
-      ${m.content.map(block)}
+      ${m.content.map((b, j) => { const shown = block(b, j); return shown && html`<${Block} text=${raw(b, results[calls.indexOf(b)])}>${shown}</${Block}>`; })}
     </div>`;
+  }
+}
+
+// a bubble, with a button that copies `text` (null: none), which shows as the mouse is over it
+const Block = ({ text, children }) => html`<div class="block">
+  ${text != null && html`<button class="icon copy" title="Copy as written" aria-label="Copy" onClick=${(e) => copy(text, e.currentTarget)}>${ICONS.copy()}</button>`}
+  ${children}</div>`;
+
+// a block as written: its text before it's drawn as markdown, its reasoning, a call's input as JSON then
+// its result, a result's text; null for one without text, as an image
+function raw(b, result) {
+  switch (b.type) {
+    case 'text': return b.text;
+    case 'thinking': return b.thinking;
+    case 'tool_use': return result ? `${JSON.stringify(b.input, null, 2)}\n\n${said(result)}` : JSON.stringify(b.input, null, 2);
+    case 'tool_result': return said(b);
+    default: return null;
   }
 }
 
@@ -1620,6 +1644,24 @@ async function fork(at) {
   try {
     await api(`/api/s/${current()}/fork`, { at, name });
     location.hash = name;
+  } catch (err) { fail(err); }
+}
+
+// copies `text`, the button that did turning green for a second. Served to another machine over plain
+// HTTP, the page has no navigator.clipboard (it's for secure contexts only), and copies a textarea's
+// selection there, as the browser's Copy would
+async function copy(text, button) {
+  try {
+    if (navigator.clipboard) await navigator.clipboard.writeText(text);
+    else {
+      const area = document.body.appendChild(Object.assign(document.createElement('textarea'), { value: text }));
+      area.select();
+      const copied = document.execCommand('copy');
+      area.remove();
+      if (!copied) throw new Error('The browser refused to copy.');
+    }
+    button.dataset.copied = '';
+    setTimeout(() => delete button.dataset.copied, 1000);
   } catch (err) { fail(err); }
 }
 
