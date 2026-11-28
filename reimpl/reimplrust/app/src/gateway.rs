@@ -12,7 +12,7 @@
 use crate::{api, claude, hub::{Job, Msg, Routed}, App};
 use connectome::{json, obj, store::Session};
 use serde::Serialize;
-use std::{borrow::Cow, collections::{BTreeMap, HashMap}, io::{self, Read, Write}, net::TcpStream, sync::mpsc::channel, time::{SystemTime, UNIX_EPOCH}};
+use std::{borrow::Cow, collections::{BTreeMap, HashMap}, io::{self, Read}, sync::mpsc::channel, time::{SystemTime, UNIX_EPOCH}};
 
 /// Headers that belong to a connection, not to what it carries (RFC 9110 §7.6.1): ureq and this server
 /// set their own. x-connectome is this server's check, and accept-encoding goes so that the answer
@@ -48,7 +48,7 @@ impl App {
 /// The request `method path` with `headers` and `body` forwarded to --upstream, compiled if it's a
 /// Claude Code session's (folding), its answer streamed back to `client`, and the exchange recorded (by
 /// the hub, the recording's only writer).
-pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, String>, body: &[u8], client: &mut TcpStream) -> io::Result<()> {
+pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, String>, body: &[u8], client: &mut dyn api::Conn) -> io::Result<()> {
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let compiled = match folding(app, method, path, headers) {
         Some(name) => fold(app, name, headers, body),
@@ -103,7 +103,7 @@ pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, St
                 exchange.answer_headers.insert(name.to_string(), String::from_utf8_lossy(value.as_bytes()).into());
             }
             head.extend_from_slice(b"connection: close\r\n\r\n");
-            let _ = client.set_nodelay(true); // each event out as it's written
+            let _ = client.tcp().set_nodelay(true); // each event out as it's written
             let mut answer = vec![];
             let mut upstream = response.into_body().into_reader();
             let mut piece = vec![0; PIECE];

@@ -460,18 +460,25 @@ message back the reasoning goes. Claude Code's system prompt, tools, reminders a
 count as what every request carries besides the context, as a step's system prompt and tools do.
 
 Flags: `--root DIR` (sessions and settings; `sessions` by default), `--addr` (`127.0.0.1:8080`),
-`--ca PEM` (root certificates to trust instead of Mozilla's: a company proxy's, a test server's),
+`--https ADDR` (the page over HTTPS too, at ADDR, say `10.0.0.139:8443`, as a phone needs for Record
+and copying: a browser gives the microphone and the clipboard only to a secure page, and over a
+network that means HTTPS; `https.rs`), `--ca PEM` (root certificates to trust instead of Mozilla's: a company proxy's, a test server's),
 `--mcp FILE`, `--tool-timeout SECONDS`, `--no-bash`, `--upstream URL` (where the gateway sends
 requests on; `https://api.anthropic.com` by default), and `--no-open` (else the page opens in the
-browser). The server answers only its own page: requests must name it as their Host, and POSTs must
-carry its `x-connectome` header. A request's body takes 32 MiB at most (the gateway's 1 GiB).
+browser). The server answers only its own page: requests must name it (`--addr`, or `--https`'s) as
+their Host, and POSTs must carry its `x-connectome` header. `--https` serves the page on
+`ROOT/https.crt`, with its key `ROOT/https.key` (only you can read it), which the first run with it
+makes, self-signed, for ADDR's host, localhost and 127.0.0.1, and later runs keep: a browser warns
+about it once (Firefox: Advanced, then Accept the Risk and Continue) and remembers that it may go on.
+A certificate of your own in their place it trusts without asking; delete both to make new ones, as
+for another address. Plain HTTP goes on at `--addr`, where Claude Code sessions reach the gateway. A request's body takes 32 MiB at most (the gateway's 1 GiB).
 
 Tests:
 
 ```sh
 cargo test                  # unit tests of the JavaScript and Python arithmetic the ports share
 python3 tests/test_rust.py  # every compile, request and file record the same as reimplclean2's, handoffs both ways, the planner
-python3 tests/test_app.py   # the app against mock APIs over HTTPS, its parts at once: chat, memories, forks, settings, presets (and settings.json from before them), transcription keys, certificates, bash, its sandbox, approvals, timeouts and tools through fake MCP servers, flat memory, the gateway, Claude Code sessions through a fake of it (fake_claude.py), their requests folded in the gateway to a model that checks preserved thinking
+python3 tests/test_app.py   # the app against mock APIs over HTTPS, its parts at once: chat, memories, forks, settings, presets (and settings.json from before them), transcription keys, HTTPS, certificates, bash, its sandbox, approvals, timeouts and tools through fake MCP servers, flat memory, the gateway, Claude Code sessions through a fake of it (fake_claude.py), their requests folded in the gateway to a model that checks preserved thinking
 python3 tests/mutants.py tests/test_app.py app/src/work.rs=mutants.json   # mutation testing, each mutant in a copy of its own, many at once
 ```
 

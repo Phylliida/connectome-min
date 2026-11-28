@@ -1725,10 +1725,12 @@ const PCM = `registerProcessor('pcm', class extends AudioWorkletProcessor {
 });`;
 
 // Record: a recording into the session shown, going on from what's in its box (without a key, the
-// settings open where it goes); or the one there is stopped
+// settings open where it goes; on a page that isn't secure, which a browser gives no microphone, it
+// says so); or the one there is stopped
 async function record() {
   if (recording) return stopRecording();
   if (!page.transcription.key) return opening('transcription');
+  if (!navigator.mediaDevices) return fail(new Error('This browser gives the microphone only to a secure page: open this one over HTTPS (connectome-web --https ADDR, README.md).'));
   const rec = recording = { session: current(), draft: document.getElementById('text').value, phase: 'connecting', queue: [], seq: 0,
     partial: '', warning: '', error: null, speaker: null, fresh: true, glued: false, since: performance.now(), clock: setInterval(draw, 1000),
     audio: new AudioContext() };   // made at the click: a browser holds back audio a page starts on its own

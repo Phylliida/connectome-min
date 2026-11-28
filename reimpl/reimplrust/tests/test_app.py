@@ -1343,6 +1343,45 @@ def transcribed(port, root, base):
         raise SystemExit(f'an open gave {opened}, after asking {seen["jwts"][-1]}')
 
 
+def secured(ca):
+    """--https: the page and its API over TLS too, beside plain HTTP, on a certificate made the first
+    time (self-signed, for the address's host and localhost, its key only its user's to read) and kept
+    across restarts; a session's stream comes through it, and it answers only its own host."""
+    root, port, tls_port = tempfile.mkdtemp(), free_port(), free_port()
+    flags = ('--https', f'127.0.0.1:{tls_port}')
+    cert, key = Path(root, 'https.crt'), Path(root, 'https.key')
+    app = launch(root, port, ca, *flags)
+    try:
+        names = ssl._ssl._test_decode_cert(str(cert))['subjectAltName']
+        if names != (('IP Address', '127.0.0.1'), ('DNS', 'localhost')) or os.stat(key).st_mode & 0o777 != 0o600:
+            raise SystemExit(f'--https made a certificate for {names}, its key mode {os.stat(key).st_mode & 0o777:o}')
+        trusted = ssl.create_default_context(cafile=str(cert))
+        def secure(path, body=None, host=None):
+            headers = {'x-connectome': '1', **({'host': host} if host else {})}
+            request = urllib.request.Request(f'https://127.0.0.1:{tls_port}{path}', data=body and json.dumps(body).encode(), headers=headers)
+            return urllib.request.urlopen(request, context=trusted, timeout=10)
+        if b'<title>Connectome</title>' not in secure('/').read():
+            raise SystemExit('--https served no page')
+        secure('/api/sessions', {'name': 'secure'}).read()
+        with secure('/api/s/secure/stream') as stream:
+            if 'state' not in json.loads(stream.readline()):
+                raise SystemExit('a session followed over --https sent no state first')
+        try:
+            secure('/', host='elsewhere.example')
+            raise SystemExit('--https answered a request for another host')
+        except urllib.error.HTTPError as error:
+            if error.code != 403:
+                raise
+    finally:
+        app.kill()
+        app.wait()
+    made = cert.read_bytes()
+    app = launch(root, port, ca, *flags)
+    app.kill()
+    if cert.read_bytes() != made:
+        raise SystemExit('--https made a new certificate at a restart')
+
+
 def foldered(port):
     """The folders offered as a workspace path is typed: those it can go on to, by name, hidden ones
     only once it starts one, never files, the first 100; none for a path without a /; ~/ the home
@@ -1781,6 +1820,7 @@ def chatted(turns, tls, ca, baseline) -> str:
         presetted(port, root, ca)
         drafted(port, root)
         transcribed(port, root, f'https://localhost:{mock_port}')
+        secured(ca)
         foldered(port)
         Path(root, 'old').mkdir()                                       # a session without settings has none to run with
         if 'session_settings.json' not in (call(port, '/api/s/old')['problem'] or '') or call(port, '/api/s/old/messages') != []:

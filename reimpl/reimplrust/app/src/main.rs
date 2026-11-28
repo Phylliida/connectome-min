@@ -26,6 +26,7 @@ mod context;
 mod costs;
 mod gateway;
 mod hub;
+mod https;
 mod llm;
 mod settings;
 mod tools;
@@ -34,12 +35,13 @@ mod work;
 
 use crate::{settings::{SessionSettings, Settings}, tools::mcp};
 use connectome::{json, store::Session};
-use std::{net::TcpListener, path::PathBuf, sync::mpsc::{channel, Sender}, time::Duration};
+use std::{io, net::TcpListener, path::PathBuf, sync::mpsc::{channel, Sender}, time::Duration};
 
 /// What every thread reads, set once at the start and never changed.
 pub struct App {
     root: PathBuf,
     addr: String,
+    https: Option<String>, // where the page is served over HTTPS too (https.rs)
     agent: ureq::Agent,
     upstream: String,      // where the gateway forwards requests (gateway.rs)
     mcp: Vec<mcp::Server>, // every session's MCP servers
@@ -92,7 +94,8 @@ fn main() {
     if !ureq::http::Uri::try_from(&upstream).is_ok_and(|u| u.scheme().is_some() && u.host().is_some()) {
         panic!("--upstream {upstream}: not a URL like https://api.anthropic.com");
     }
-    let app: &'static App = Box::leak(Box::new(App { root, addr, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, hub: told }));
+    let https = flag("--https").then(|| arg("--https", ""));
+    let app: &'static App = Box::leak(Box::new(App { root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, hub: told }));
     if !app.settings_path().exists() {
         settings::write(&app.settings_path(), &Settings::first()).expect("settings.json");
     } else if let Err(e) = settings::upgrade(&app.settings_path()) {
@@ -100,6 +103,17 @@ fn main() {
     }
     std::thread::spawn(move || hub::hub(app, inbox));
     let listener = TcpListener::bind(&app.addr).expect("--addr");
+    if let Some(addr) = &app.https {
+        let (tls, listener) = (https::config(&app.root, addr).expect("--https"), TcpListener::bind(addr).expect("--https"));
+        eprintln!("connectome-web on https://{addr} too, its certificate {}", app.root.join("https.crt").display());
+        std::thread::spawn(move || for stream in listener.incoming().flatten() {
+            let tls = tls.clone();
+            std::thread::spawn(move || {
+                let page = rustls::ServerConnection::new(tls).map(|connection| rustls::StreamOwned::new(connection, stream));
+                page.map_err(io::Error::other).and_then(|page| api::handle(app, page)).unwrap_or_else(|e| eprintln!("{e}"))
+            });
+        });
+    }
     eprintln!("connectome-web on http://{}, sessions in {}, MCP tools: {:?}", app.addr, app.root.display(), mcp::toolbox(&app.mcp).names());
     if !flag("--no-open") { let _ = open::that_detached(format!("http://{}", app.addr)); }
     for stream in listener.incoming().flatten() {

@@ -44,8 +44,21 @@ type Route = Result<Option<Value>, String>;
 /// A request's numeric query parameters.
 type Query<'a> = HashMap<&'a str, u64>;
 
-pub fn handle(app: &App, mut stream: TcpStream) -> io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+/// A page's connection: plain TCP (--addr), or TLS over it (--https, https.rs).
+pub trait Conn: Read + Write {
+    fn tcp(&self) -> &TcpStream;
+}
+
+impl Conn for TcpStream {
+    fn tcp(&self) -> &TcpStream { self }
+}
+
+impl Conn for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream { &self.sock }
+}
+
+pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
+    let mut reader = BufReader::new(&mut stream);
     let mut lines = (&mut reader).lines().map_while(Result::ok);
     let line = lines.next().unwrap_or_default();
     let mut words = line.split_whitespace();
@@ -59,8 +72,8 @@ pub fn handle(app: &App, mut stream: TcpStream) -> io::Result<()> {
     (&mut reader).take(length.min(limit)).read_to_end(&mut raw)?;
     // read whole even when refused: a socket closed with a request unread resets, and the refusal can be lost
     io::copy(&mut (&mut reader).take(length.saturating_sub(limit)), &mut io::sink())?;
-    let port = app.addr.rsplit(':').next().unwrap_or("");
-    if ![app.addr.as_str(), &format!("localhost:{port}")].contains(&header("host")) || method == "POST" && !headers.contains_key("x-connectome") {
+    let names = |addr: &String| [addr.clone(), format!("localhost:{}", addr.rsplit(':').next().unwrap_or(""))];
+    if ![Some(&app.addr), app.https.as_ref()].into_iter().flatten().flat_map(names).any(|host| host == header("host")) || method == "POST" && !headers.contains_key("x-connectome") {
         return fail(&mut stream, "403 Forbidden", "this server answers only its own page");
     }
     if length > limit {
@@ -113,7 +126,7 @@ pub fn handle(app: &App, mut stream: TcpStream) -> io::Result<()> {
 }
 
 /// A session's routes.
-fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, query: &Query, stream: &mut TcpStream) -> Route {
+fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, query: &Query, stream: &mut dyn Conn) -> Route {
     let s = app.session(name);
     match (method, rest) {
         ("GET", []) => Ok(Some(state(app, name, &s))),
@@ -193,7 +206,7 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
 
 /// A channel's routes: its posts, a page following it, a post of the user's, and its description set
 /// (answered with the channels).
-fn in_channel(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, query: &Query, stream: &mut TcpStream) -> Route {
+fn in_channel(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, query: &Query, stream: &mut dyn Conn) -> Route {
     match (method, rest) {
         ("GET", ["posts"]) => send_all(stream, listing(&app.channel(name), "posts", 200, query).1),
         ("GET", ["stream"]) => watch(app, name, query, stream),
@@ -406,19 +419,19 @@ fn head(status: &str, kind: &str, length: Option<usize>) -> String {
     format!("HTTP/1.1 {status}\r\ncontent-type: {kind}\r\n{length}cache-control: no-cache\r\nconnection: close\r\n\r\n")
 }
 
-pub fn send(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
+pub fn send(stream: &mut dyn Write, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
     stream.write_all(head(status, kind, Some(body.len())).as_bytes())?;
     stream.write_all(body)
 }
 
 /// A refusal the page shows: {"error": why}.
-fn fail(stream: &mut TcpStream, status: &str, why: &str) -> io::Result<()> {
+fn fail(stream: &mut dyn Write, status: &str, why: &str) -> io::Result<()> {
     send(stream, status, "application/json", json::to_string(&obj! {"error" => why}).as_bytes())
 }
 
 /// A JSON array to the page as its items are read, never held whole; past the head, a failure can only
 /// end it early.
-fn send_all(stream: &mut TcpStream, items: impl Iterator<Item = impl Serialize>) -> Route {
+fn send_all(stream: &mut dyn Write, items: impl Iterator<Item = impl Serialize>) -> Route {
     if stream.write_all(head("200 OK", "application/json", None).as_bytes()).is_ok() {
         let _ = serde_json::Serializer::with_formatter(BufWriter::new(stream), json::Js).collect_seq(items);
     }
@@ -432,14 +445,14 @@ fn send_all(stream: &mut TcpStream, items: impl Iterator<Item = impl Serialize>)
 /// the log gains meanwhile it reads, or hears of, or both, and a page takes a message once and a turn's
 /// events only for messages it doesn't have. Files the library can't read (a hand edit) the page hears
 /// of ({"broken"}), and they're read again at the next event, as they may have been mended.
-fn follow(app: &App, name: &str, query: &Query, page: &mut TcpStream) -> Route {
+fn follow(app: &App, name: &str, query: &Query, page: &mut dyn Conn) -> Route {
     let (sender, events) = channel();
     app.ask_session(name, |followed| Msg::Follow(sender, followed));
     let s = app.session(name);
-    let _ = (page.set_write_timeout(Some(PAGE_WAIT)), page.set_nodelay(true)); // each batch of events out at once
+    let _ = (page.tcp().set_write_timeout(Some(PAGE_WAIT)), page.tcp().set_nodelay(true)); // each batch of events out at once
     let mut out = BufWriter::new(page);
     let mut sent = None; // the messages the page has
-    let mut catch_up = |out: &mut BufWriter<&mut TcpStream>, with_state: bool| {
+    let mut catch_up = |out: &mut BufWriter<&mut dyn Conn>, with_state: bool| {
         let read = catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
             let to = s.count("messages");
             messages(&s, sent.unwrap_or_else(|| query.get("from").copied().unwrap_or(to.saturating_sub(200))), to, &mut *out)?;
@@ -472,14 +485,14 @@ fn follow(app: &App, name: &str, query: &Query, page: &mut TcpStream) -> Route {
 /// A channel as it goes on, to a page that follows it until it goes, a JSON line each: its posts from
 /// the query's `from` (by default its newest 200), then each as it's logged ({"post"}). The page follows
 /// the channel before its posts are read, so it misses none, and it takes each once.
-fn watch(app: &App, name: &str, query: &Query, page: &mut TcpStream) -> Route {
+fn watch(app: &App, name: &str, query: &Query, page: &mut dyn Conn) -> Route {
     let (sender, posts) = channel();
     app.ask(|followed| Routed::Watch(name.into(), sender, followed));
     let log = app.channel(name);
-    let _ = (page.set_write_timeout(Some(PAGE_WAIT)), page.set_nodelay(true));
+    let _ = (page.tcp().set_write_timeout(Some(PAGE_WAIT)), page.tcp().set_nodelay(true));
     let mut out = BufWriter::new(page);
     let mut next = 0; // the first post the page doesn't have
-    let mut send = |post: Value, out: &mut BufWriter<&mut TcpStream>| -> io::Result<()> {
+    let mut send = |post: Value, out: &mut BufWriter<&mut dyn Conn>| -> io::Result<()> {
         if post.id() < next { return Ok(()) }
         next = post.id() + 1;
         json::write(&obj! {"post" => post}, &mut *out).and_then(|()| out.write_all(b"\n"))
