@@ -104,7 +104,9 @@ fn main() {
     std::thread::spawn(move || hub::hub(app, inbox));
     let listener = TcpListener::bind(&app.addr).expect("--addr");
     if let Some(addr) = &app.https {
-        let (tls, listener) = (https::config(&app.root, addr).expect("--https"), TcpListener::bind(addr).expect("--https"));
+        // bound before the certificate is made, so a mistyped address leaves none made for it
+        let listener = TcpListener::bind(addr).unwrap_or_else(|e| panic!("--https {addr}: {e}; it takes an address of its own, IP and port, as 10.0.0.139:8443"));
+        let tls = https::config(&app.root, addr).expect("--https");
         eprintln!("connectome-web on https://{addr} too, its certificate {}", app.root.join("https.crt").display());
         std::thread::spawn(move || for stream in listener.incoming().flatten() {
             let tls = tls.clone();
