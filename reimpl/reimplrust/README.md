@@ -466,12 +466,14 @@ network that means HTTPS; `https.rs`), `--ca PEM` (root certificates to trust in
 `--mcp FILE`, `--tool-timeout SECONDS`, `--no-bash`, `--upstream URL` (where the gateway sends
 requests on; `https://api.anthropic.com` by default), and `--no-open` (else the page opens in the
 browser). The server answers only its own page: requests must name it (`--addr`, or `--https`'s) as
-their Host, and POSTs must carry its `x-connectome` header. `--https` serves the page on
-`ROOT/https.crt`, with its key `ROOT/https.key` (only you can read it), which the first run with it
-makes, self-signed, for ADDR's host, localhost and 127.0.0.1, and later runs keep: a browser warns
+their Host, and POSTs must carry its `x-connectome` header. `--https` serves the page on a
+certificate for ADDR's host, `ROOT/https-HOST.crt` with its key `ROOT/https-HOST.key` (only you can
+read it), which the first run on that host makes, self-signed, for the host, localhost and 127.0.0.1,
+and later runs keep, so each address (say a LAN's and a Tailscale one) has its own: a browser warns
 about it once (Firefox: Advanced, then Accept the Risk and Continue) and remembers that it may go on.
-A certificate of your own in their place it trusts without asking; delete both to make new ones, as
-for another address. Plain HTTP goes on at `--addr`, where Claude Code sessions reach the gateway. A request's body takes 32 MiB at most (the gateway's 1 GiB).
+A certificate of your own in their place it trusts without asking. Plain HTTP to ADDR, as from an
+address typed without `https://`, is sent on to `https://` at the same path. Plain HTTP goes on at
+`--addr`, where Claude Code sessions reach the gateway. A request's body takes 32 MiB at most (the gateway's 1 GiB).
 
 Tests:
 

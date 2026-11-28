@@ -1344,12 +1344,13 @@ def transcribed(port, root, base):
 
 
 def secured(ca):
-    """--https: the page and its API over TLS too, beside plain HTTP, on a certificate made the first
-    time (self-signed, for the address's host and localhost, its key only its user's to read) and kept
-    across restarts; a session's stream comes through it, and it answers only its own host."""
+    """--https: the page and its API over TLS too, beside plain HTTP, on a certificate its host gets the
+    first time it's served (self-signed, for the host and localhost, its key only its user's to read)
+    and keeps across restarts, another host getting its own; a session's stream comes through it, it
+    answers only its own host, and plain HTTP to its port is sent on to https:// at the same path."""
     root, port, tls_port = tempfile.mkdtemp(), free_port(), free_port()
     flags = ('--https', f'127.0.0.1:{tls_port}')
-    cert, key = Path(root, 'https.crt'), Path(root, 'https.key')
+    cert, key = Path(root, 'https-127.0.0.1.crt'), Path(root, 'https-127.0.0.1.key')
     app = launch(root, port, ca, *flags)
     try:
         names = ssl._ssl._test_decode_cert(str(cert))['subjectAltName']
@@ -1372,14 +1373,25 @@ def secured(ca):
         except urllib.error.HTTPError as error:
             if error.code != 403:
                 raise
+        with socket.create_connection(('127.0.0.1', tls_port), timeout=10) as plain:   # http:// to its port, as an address typed without https://
+            plain.sendall(f'GET /x?y#z HTTP/1.1\r\nhost: 127.0.0.1:{tls_port}\r\n\r\n'.encode())
+            answer = plain.makefile('rb').read().decode()
+        if not answer.startswith('HTTP/1.1 301') or f'location: https://127.0.0.1:{tls_port}/x?y#z\r\n' not in answer:
+            raise SystemExit(f'plain HTTP to --https\'s port was answered {answer!r}')
     finally:
         app.kill()
         app.wait()
     made = cert.read_bytes()
     app = launch(root, port, ca, *flags)
     app.kill()
+    app.wait()
     if cert.read_bytes() != made:
         raise SystemExit('--https made a new certificate at a restart')
+    app = launch(root, port, ca, '--https', f'localhost:{tls_port}')   # another host: a certificate of its own
+    app.kill()
+    names = ssl._ssl._test_decode_cert(str(Path(root, 'https-localhost.crt')))['subjectAltName']
+    if names != (('DNS', 'localhost'), ('IP Address', '127.0.0.1')) or cert.read_bytes() != made:
+        raise SystemExit(f'--https on localhost made a certificate for {names}, and 127.0.0.1\'s {"stayed" if cert.read_bytes() == made else "changed"}')
 
 
 def foldered(port):

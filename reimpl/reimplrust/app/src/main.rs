@@ -35,7 +35,7 @@ mod work;
 
 use crate::{settings::{SessionSettings, Settings}, tools::mcp};
 use connectome::{json, store::Session};
-use std::{io, net::TcpListener, path::PathBuf, sync::mpsc::{channel, Sender}, time::Duration};
+use std::{net::TcpListener, path::PathBuf, sync::mpsc::{channel, Sender}, time::Duration};
 
 /// What every thread reads, set once at the start and never changed.
 pub struct App {
@@ -107,14 +107,8 @@ fn main() {
         // bound before the certificate is made, so a mistyped address leaves none made for it
         let listener = TcpListener::bind(addr).unwrap_or_else(|e| panic!("--https {addr}: {e}; it takes an address of its own, IP and port, as 10.0.0.139:8443"));
         let tls = https::config(&app.root, addr).expect("--https");
-        eprintln!("connectome-web on https://{addr} too, its certificate {}", app.root.join("https.crt").display());
-        std::thread::spawn(move || for stream in listener.incoming().flatten() {
-            let tls = tls.clone();
-            std::thread::spawn(move || {
-                let page = rustls::ServerConnection::new(tls).map(|connection| rustls::StreamOwned::new(connection, stream));
-                page.map_err(io::Error::other).and_then(|page| api::handle(app, page)).unwrap_or_else(|e| eprintln!("{e}"))
-            });
-        });
+        eprintln!("connectome-web on https://{addr} too, its certificate {}", https::files(&app.root, addr).0.display());
+        std::thread::spawn(move || https::serve(app, listener, addr, tls));
     }
     eprintln!("connectome-web on http://{}, sessions in {}, MCP tools: {:?}", app.addr, app.root.display(), mcp::toolbox(&app.mcp).names());
     if !flag("--no-open") { let _ = open::that_detached(format!("http://{}", app.addr)); }
