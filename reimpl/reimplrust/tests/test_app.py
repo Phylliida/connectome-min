@@ -1639,7 +1639,7 @@ def queued(tls, ca) -> str:
                     break
         told, state = call(port, '/api/s/waiting/messages?from=0'), call(port, '/api/s/waiting')
         kinds = [(m['participant'], [b['type'] for b in m['content'] if b['type'] != 'thinking']) for m in told]
-        if kinds != [('user', ['text']), ('context', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
+        if kinds != [('context', ['text']), ('user', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
                 or [words(m) for m in told[4:6]] != texts or not words(told[6]).startswith('Reply') or state['queued'] or state['running'] \
                 or {'logged': 6} not in heard or heard.index({'logged': 6}) > next(i for i, e in enumerate(heard) if 'text' in e and i > heard.index({'logged': 4})):   # told before the reply to them streams
             raise SystemExit(f'messages queued while a call waited joined the log as {[(m["participant"], words(m)[:24]) for m in told]}, the queue {state["queued"]}')
@@ -1913,7 +1913,7 @@ def chatted(turns, tls, ca, baseline) -> str:
         say(port, 'cut', 'fail once, then answer')
         retries, logged = seen['retries'][before:], call(port, '/api/s/cut/messages')
         if [(r['n'], r['of']) for r in retries] != [(1, 5)] or 'Overloaded' not in retries[0]['why'] \
-                or [m['participant'] for m in logged] != ['user', 'context', 'assistant', 'user', 'assistant'] or not all(words(m).startswith('Reply ') for m in logged[2::2]) or time.monotonic() - started < 0.5:
+                or [m['participant'] for m in logged] != ['context', 'user', 'assistant', 'user', 'assistant'] or not all(words(m).startswith('Reply ') for m in logged[2::2]) or time.monotonic() - started < 0.5:
             raise SystemExit(f'cut off, then tried again: the page heard {retries}, the log holds {[(m["participant"], words(m)[:20]) for m in logged]}')
         call(port, '/api/sessions', {'name': 'mended'})
         say(port, 'mended', 'a first message')
@@ -2777,8 +2777,8 @@ def contexted(tls, ca) -> str:
     """A session's prompt, its system prompt and every tool's definition, as its first request sent it, in
     every request after (a fork's too), however its settings change; the session's name in none of it;
     what changes, and who it is, in its context message instead: the system prompt it now has, its
-    workspace, the tools it can't use, and for a fork, what it was forked from; with nothing changed, a
-    restart appends none."""
+    workspace, the tools it can't use, and for a fork, what it was forked from; each before the message
+    it came with, and with nothing changed, a restart appends none."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
     app = launch(root, port, ca)
@@ -2794,6 +2794,10 @@ def contexted(tls, ca) -> str:
         call(port, '/api/s/wren-alpha/settings', {'system': 'Keep the light, and log the ships.', 'workspace': work, 'images': True})
         say(port, 'wren-alpha', 'Message 1: ships at dusk')
         changed = said('wren-alpha')
+        order = [(m['participant'], words(m)) for m in call(port, '/api/s/wren-alpha/messages')]
+        before = [order[i + 1] for i, (who, _) in enumerate(order) if who == 'context']   # each context message goes before the message it came with
+        if [(who, text[:9]) for who, text in before] != [('user', 'Message 0'), ('user', 'Message 1')]:
+            raise SystemExit(f'the context messages came before {before}, in {[who for who, _ in order]}')
         at = call(port, '/api/s/wren-alpha')['messages'] - 1
         call(port, '/api/s/wren-alpha/fork', {'at': at, 'name': 'wren-beta'})
         say(port, 'wren-beta', 'Message 2: a fork of the night')

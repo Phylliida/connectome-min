@@ -7,7 +7,9 @@
 //! run now fails, saying why. What is true of the session now and isn't in its prompt (its name, where
 //! it was forked from, its workspace and sandbox, its boards, channels and partner, the tools it can't
 //! use, a system prompt the user changed) is the context message (`said`): a message of the participant
-//! `context` in the log, appended as a step starts only when it says what the last one didn't. A memory
+//! `context` in the log, appended only when it says what the last one didn't: before a message joins the
+//! log (the user's, the partner's, a notice), so the model reads it before what it's told, or as a step
+//! starts, when it changed with no message to go before. A memory
 //! taking the last one doesn't append it again: the model keeps what it said through the memory, and
 //! the same message again mid-conversation reads as news, as of a fork. A tool the server has that the prompt
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server

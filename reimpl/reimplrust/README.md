@@ -190,8 +190,10 @@ after the first request (a new MCP server's) isn't the session's. What is true o
 isn't in its prompt is its context message, a message of the participant `context` in the log: its
 name and what it was forked from, its workspace and sandbox, its boards, channels and partner, the
 tools it can't use and why, and, if you've changed its system prompt, the new one in full (its
-requests keep the first). A step appends a new one only when it would say what the last didn't (the
-server reads the last one back from the log after a restart). A memory taking the last one appends
+requests keep the first). A new one is appended only when it would say what the last didn't (the
+server reads the last one back from the log after a restart): before a message joins the log (yours,
+its partner's, a channel's post or a board's notice), so the model reads it before what it's told, or
+as a step starts, when it changed with nothing to go before. A memory taking the last one appends
 none: the model keeps what it said through the memory, and the same message again mid-conversation
 would read as news, as of a fork.
 

@@ -476,7 +476,7 @@ impl Worker<'_> {
             return self.claude_turn(&command, &said);
         }
         if let Some(said) = said {
-            append(&self.s, &said, &self.app.profile(self.name)?.config);
+            self.join(said)?;
         }
         self.deliver()?;
         self.logged();
@@ -513,7 +513,7 @@ impl Worker<'_> {
             self.taken.set(self.taken.get() + 1);
             match job {
                 Job::Hear(Heard { from, text }) | Job::Notice(Heard { from, text }) => {
-                    append(&self.s, &said(&from, text), &self.app.profile(self.name)?.config);
+                    self.join(said(&from, text))?;
                     heard = true;
                 }
                 job => self.later.borrow_mut().push_back((id, job)),
@@ -523,12 +523,30 @@ impl Worker<'_> {
         Ok(heard)
     }
 
+    /// A message joins the log, the user's, the partner's or a notice: after the context message, if
+    /// that says what the last one didn't, so the model reads what's true now before what it's told.
+    fn join(&self, message: Value) -> Result<(), String> {
+        let setup = Setup::new(self.app, self.name)?;
+        self.update_context(&setup);
+        append(&self.s, &message, &setup.settings.config);
+        Ok(())
+    }
+
+    /// The context message appended if it says what the last one didn't (context.rs); whether it was.
+    fn update_context(&self, setup: &Setup) -> bool {
+        let told = self.told.borrow_mut().get_or_insert_with(|| context::last(&self.s)).clone();
+        if told == setup.context { return false }
+        append(&self.s, &said(CONTEXT, setup.context.clone()), &setup.settings.config);
+        *self.told.borrow_mut() = Some(setup.context.clone());
+        true
+    }
+
     /// The user's messages queued while the turn ran (Msg::Take) join the log, each as its own message,
     /// after the step's calls' results, so the next step sees them rather than the turn after it.
     fn take_queued(&self) -> Result<(), String> {
         let taken: Vec<String> = self.app.ask_session(self.name, Msg::Take);
         for text in &taken {
-            append(&self.s, &said("user", text.clone()), &self.app.profile(self.name)?.config);
+            self.join(said("user", text.clone()))?;
         }
         if !taken.is_empty() { self.logged() }
         Ok(())
@@ -568,11 +586,7 @@ impl Worker<'_> {
             s.append("prompt", setup.prompt.clone());
         }
         let mut turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
-        // the context message, appended only when it says what the last one didn't (context.rs)
-        let told = self.told.borrow_mut().get_or_insert_with(|| context::last(s)).clone();
-        if told != setup.context {
-            append(s, &said(CONTEXT, setup.context.clone()), cfg);
-            *self.told.borrow_mut() = Some(setup.context.clone());
+        if self.update_context(&setup) { // changed with no message to go before, as between a step's calls and the next
             self.logged();
             turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
         }
