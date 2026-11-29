@@ -7,8 +7,9 @@
 //! run now fails, saying why. What is true of the session now and isn't in its prompt (its name, where
 //! it was forked from, its workspace and sandbox, its boards, channels and partner, the tools it can't
 //! use, a system prompt the user changed) is the context message (`said`): a message of the participant
-//! `context` in the log, appended as a turn or a step starts when it says what the last didn't, or once
-//! the last is no longer in the context raw (a memory took it). A tool the server has that the prompt
+//! `context` in the log, appended as a step starts only when it says what the last one didn't. A memory
+//! taking the last one doesn't append it again: the model keeps what it said through the memory, and
+//! the same message again mid-conversation reads as news, as of a fork. A tool the server has that the prompt
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
 //! no longer has stays declared, and a call to it fails, saying why.
 
@@ -41,6 +42,12 @@ pub fn gone(prompt: &Value, tools: &Toolbox) -> Toolbox {
     let have = tools.names();
     let missing = prompt["tools"].arr().iter().filter(|d| !have.contains(&d["name"].as_str().unwrap_or("")));
     Toolbox(missing.flat_map(|d| tools::unavailable(d.clone(), GONE.into()).0).collect())
+}
+
+/// What session `s`'s last context message says, read back from its log's end; "" before its first.
+pub fn last(s: &Session) -> String {
+    let last = (0..s.count("messages")).rev().map(|i| s.read("messages", i)).find(|m| m["participant"] == CONTEXT);
+    last.and_then(|m| m["content"].arr().first().and_then(|b| b["text"].as_str()).map(String::from)).unwrap_or_default()
 }
 
 /// The context message for session `name` now: what it is and has that its `prompt` doesn't say, from

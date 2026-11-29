@@ -190,8 +190,10 @@ after the first request (a new MCP server's) isn't the session's. What is true o
 isn't in its prompt is its context message, a message of the participant `context` in the log: its
 name and what it was forked from, its workspace and sandbox, its boards, channels and partner, the
 tools it can't use and why, and, if you've changed its system prompt, the new one in full (its
-requests keep the first). A step appends a new one when it would say what the last didn't, or when
-the last is no longer in the context raw, since a memory took it; so the model always sees one.
+requests keep the first). A step appends a new one only when it would say what the last didn't (the
+server reads the last one back from the log after a restart). A memory taking the last one appends
+none: the model keeps what it said through the memory, and the same message again mid-conversation
+would read as news, as of a fork.
 
 In a session's sandbox (Linux's bubblewrap, `bwrap`), a command sees its workspace, read-write, and
 of everything else only the paths `settings.json`'s `sandbox` lists that exist: `ro` read-only, `rw`

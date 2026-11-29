@@ -373,7 +373,7 @@ pub fn overhead(system: Option<&str>, definitions: &Option<Value>) -> f64 {
 /// fails, and the next runs. Out of jobs, it tells the hub how many it has taken (Msg::Idle), so the
 /// hub sends it the user's next queued turn, if it was sent no other.
 pub fn work(app: &App, name: &str, jobs: Receiver<(u64, Job)>) {
-    let (later, taken, sent) = (RefCell::new(VecDeque::new()), Cell::new(0), RefCell::new(None));
+    let (later, taken, sent, told) = (RefCell::new(VecDeque::new()), Cell::new(0), RefCell::new(None), RefCell::new(None));
     let took = |job: (u64, Job)| { taken.set(taken.get() + 1); job };
     loop {
         let next = later.borrow_mut().pop_front().or_else(|| jobs.try_recv().ok().map(took));
@@ -385,7 +385,7 @@ pub fn work(app: &App, name: &str, jobs: Receiver<(u64, Job)>) {
         let (stop, halt) = channel();
         let done = catch_unwind(AssertUnwindSafe(|| {
             let s = app.session(name);
-            Worker { app, name, remembered: memories(&s), s, halt, jobs: &jobs, taken: &taken, later: &later, sent: &sent }.run(id, job, stop)
+            Worker { app, name, remembered: memories(&s), s, halt, jobs: &jobs, taken: &taken, later: &later, sent: &sent, told: &told }.run(id, job, stop)
         }));
         if done.is_err() {
             app.tell(name, Msg::Event(Event::Forming(false)));
@@ -407,6 +407,7 @@ pub struct Worker<'a> {
     pub taken: &'a Cell<u64>, // how many jobs the thread has taken from `jobs`
     pub later: &'a RefCell<VecDeque<(u64, Job)>>,
     sent: &'a RefCell<Option<Sent>>, // the last request the session's steps sent
+    told: &'a RefCell<Option<String>>, // what the session's last context message says, after a restart known again from the log (context::last)
     remembered: u64,                  // the memories the session had as the job began, for the pages' count of those it forms (Memory)
 }
 
@@ -567,13 +568,11 @@ impl Worker<'_> {
             s.append("prompt", setup.prompt.clone());
         }
         let mut turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
-        // the context message, appended if the context shows none (a memory took the last), or one that says otherwise
-        let shown = turns.iter().rev().find(|t| t.participant == CONTEXT).and_then(|t| t.content.last()).and_then(|b| match &b.at {
-            At::Disk(file, id, ..) if file == "messages" => Some(s.read("messages", *id)),
-            _ => None,
-        });
-        if shown.is_none_or(|m| m["content"].arr().first().and_then(|b| b["text"].as_str()) != Some(setup.context.as_str())) {
+        // the context message, appended only when it says what the last one didn't (context.rs)
+        let told = self.told.borrow_mut().get_or_insert_with(|| context::last(s)).clone();
+        if told != setup.context {
             append(s, &said(CONTEXT, setup.context.clone()), cfg);
+            *self.told.borrow_mut() = Some(setup.context.clone());
             self.logged();
             turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
         }

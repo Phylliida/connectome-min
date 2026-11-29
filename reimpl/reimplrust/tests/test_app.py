@@ -132,7 +132,8 @@ class Mock(BaseHTTPRequestHandler):
         asked = next(' '.join(spoken(m)) for m in reversed(messages) if m['role'] == 'user' and spoken(m))
         stop = 'end_turn'
         memory = 'memory' in last and ('Write the memory' in last or 'consolidate' in last)
-        seen['uncontexted'] = seen.get('uncontexted', 0) + (not memory and CONTEXT_SAYS not in json.dumps(messages))   # a chat request shows the context message, a memory's needn't
+        if not memory:                                              # whether each chat request shows the context message (a memory's needn't)
+            seen.setdefault('contexted', []).append(CONTEXT_SAYS in json.dumps(messages))
         if last.strip() and not memory:                             # a turn told to use tools forever goes on as its message folds away
             seen['forever'] = 'forever' in last
         if 'circles between calls' in asked:                       # by request: a loop, a call, two loops, an answer
@@ -1728,6 +1729,9 @@ def chatted(turns, tls, ca, baseline) -> str:
             raise SystemExit(f'main used {spent}, its log {sums} in {len(costs)} records, the page last heard {seen["costs"].get("main")}')
         listed = call(port, '/api/s/main/messages?from=0')              # folds: before replies, as streamed, each the same messages in fewer tokens
         folds, layers = [m['fold'] for m in listed if 'fold' in m], [call(port, f'/api/s/main/layer/{n}?from=0') for n in range(len(state['layers']))]
+        told = [m['id'] for m in listed if m['participant'] == 'context']
+        if len(told) != 1:                                              # its settings never changed, whatever folded
+            raise SystemExit(f'main, whose settings never changed, has context messages {told} through {len(folds)} folds')
         reach = lambda nodes: (min(layers[l][p]['first'] for l, p in nodes), max(layers[l][p]['last'] for l, p in nodes))
         if not folds or {m['id']: m['fold'] for m in listed if 'fold' in m} != seen['folds']['main'] or any(m['participant'] != 'assistant' for m in listed if 'fold' in m) or any(reach(f['from']) != reach(f['into']) for f in folds) \
                 or any(f['saved'] <= 0 for f in folds) or {c['message'] for c in costs if c['for'] == 'reply'} - {m['id'] for m in listed if m['participant'] == 'assistant'}:
@@ -1743,8 +1747,8 @@ def chatted(turns, tls, ca, baseline) -> str:
             raise SystemExit('no reply streamed its reasoning')
         if not seen['forming']:
             raise SystemExit('the page never saw memories forming')
-        if seen.get('uncontexted'):                                     # its context message, sent again once a memory took the last
-            raise SystemExit(f'{seen["uncontexted"]} chat requests showed no context message')
+        if not seen.get('contexted', [False])[0]:                       # the model meets its context message; a memory carries it on
+            raise SystemExit('the first chat request showed no context message')
         heard = seen.get('memories heard', {}).get('main', [])
         if why := misreported(heard, layers):
             raise SystemExit(why)
@@ -2773,7 +2777,8 @@ def contexted(tls, ca) -> str:
     """A session's prompt, its system prompt and every tool's definition, as its first request sent it, in
     every request after (a fork's too), however its settings change; the session's name in none of it;
     what changes, and who it is, in its context message instead: the system prompt it now has, its
-    workspace, the tools it can't use, and for a fork, what it was forked from."""
+    workspace, the tools it can't use, and for a fork, what it was forked from; with nothing changed, a
+    restart appends none."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
     app = launch(root, port, ca)
@@ -2793,6 +2798,12 @@ def contexted(tls, ca) -> str:
         call(port, '/api/s/wren-alpha/fork', {'at': at, 'name': 'wren-beta'})
         say(port, 'wren-beta', 'Message 2: a fork of the night')
         forked, prompts = said('wren-beta'), set(sent())
+        app.terminate()
+        app.wait()
+        app = launch(root, port, ca)                                    # restarted: the context message is known again from the log
+        say(port, 'wren-beta', 'Message 3: after a restart')
+        if said('wren-beta') != forked:
+            raise SystemExit(f'after a restart, with nothing changed, the fork\'s context messages went from {len(forked)} to {len(said("wren-beta"))}')
         tools = json.loads(next(iter(prompts))[1]) if prompts else []
         names = {t['name'] for t in tools}
         if len(prompts) != 1 or next(iter(prompts))[0] != 'Keep the light.' or 'wren' in json.dumps(list(prompts)) \
