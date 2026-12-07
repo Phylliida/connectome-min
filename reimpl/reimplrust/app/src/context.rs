@@ -15,7 +15,7 @@
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
 //! no longer has stays declared, and a call to it fails, saying why.
 
-use crate::{boards, channels, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
+use crate::{boards, channels, schedules, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
 use connectome::{json::{Json, Value}, obj, store::Session};
 use itertools::Itertools;
 use std::path::Path;
@@ -61,6 +61,14 @@ pub fn readable(app: &App, s: &Session, settings: &SessionSettings) -> Vec<Strin
     channels.chain(logs).map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
+/// What a session writes outside its workspace besides the sandbox's paths: its schedule's directory,
+/// if it has a schedule (made here, so it can be bound).
+pub fn writable(app: &App, name: &str, settings: &SessionSettings) -> Vec<String> {
+    if !settings.schedule { return vec![] }
+    schedules::make(app, name);
+    vec![app.schedule_dir(name).to_string_lossy().into_owned()]
+}
+
 /// What a session's context says of its own logs, if the user lets it read them.
 pub fn logs(s: &Session, settings: &SessionSettings) -> Option<String> {
     if !settings.logs { return None }
@@ -88,6 +96,7 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
     lines.extend(boards::note(app, boards, name));
     lines.extend(channels::note(app, settings, "message_channel"));
     lines.extend(logs(s, settings));
+    if settings.schedule { lines.push(schedules::note(app, name, app.schedule_gap)) }
     match (&settings.companion, &settings.accompanies) {
         (Some(companion), _) => lines.push(format!("Your partner is {companion}, your companion on this work: another AI, in a session of its own, which keeps the user's goal \
             for it in mind; talk to it as a collaborator. The message tool reaches it.")),

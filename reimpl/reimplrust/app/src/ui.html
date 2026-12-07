@@ -469,6 +469,7 @@ const App = () => {
       <${Companion} />
       <${Memberships} />
       <${BoardMemberships} />
+      <${ScheduleEditor} key=${'schedule-' + current()} />
       <${SessionForm} key=${current()} />
       <h2>Context</h2>
       <${Stats} />
@@ -643,6 +644,35 @@ function TaskDialog() {
 
 // the boards the session is on, each with a button that takes it off; then a choice of the others, to
 // put it on (which takes a workspace, and not being a companion)
+// the session's schedule, with Schedule on: its crontab, which the model edits as a file too, saved
+// whole, each line with when it fires next, and the lines that can't be read (schedules.rs)
+function ScheduleEditor() {
+  const name = current();
+  if (!state?.settings?.schedule) return null;
+  if (page.schedule?.for !== name) { page.schedule = { for: name }; loadSchedule(name); }
+  const shown = page.schedule.shown, when = (t) => t == null ? 'never again' : new Date(t * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const save = async (e) => {
+    e.preventDefault();
+    try { await api(`/api/s/${name}/schedule`, { text: e.target.elements.crontab.value }); } catch (err) { return fail(err); }
+    setTimeout(() => loadSchedule(name), 300);   // once the hub has read it again
+  };
+  return html`<form id="schedule" class="memberships" onSubmit=${save}>
+    <label title="A line each: MINUTE HOUR DAY MONTH WEEKDAY message (as cron reads them), @every 30m message, or @at 2026-12-08T09:00 message; # starts a comment. Its message comes to the session from cron at each time">Schedule
+      <textarea name="crontab" rows="3" spellcheck="false" placeholder="*/30 9-17 * * 1-5 check the dashboard" defaultValue=${shown?.text ?? ''} key=${shown ? 'loaded:' + shown.text : 'loading'}></textarea></label>
+    ${(shown?.lines ?? []).map((l) => html`<small class="legend" key=${l.line}>${when(l.next)} · ${l.line}</small>`)}
+    ${(shown?.errors ?? []).map((e) => html`<small class="warn" key=${e}>${e}</small>`)}
+    <div><button>Save</button> <button type="button" title="When each line fires next, again" onClick=${() => loadSchedule(name)}>↻</button></div>
+  </form>`;
+}
+
+async function loadSchedule(name) {
+  try {
+    const shown = await api(`/api/s/${name}/schedule`);
+    if (page.schedule?.for === name) page.schedule.shown = shown;
+  } catch (err) { fail(err); }
+  redraw();
+}
+
 function BoardMemberships() {
   const s = state?.settings;
   if (!s || !page.boards.length) return null;
@@ -1290,6 +1320,7 @@ function SessionForm({ preset }) {
     ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
     <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Claude Code' : 'bash'} in the sandbox</label>
+    ${!preset && html`<label title="On, the model has a crontab it edits as a file, and each line's message comes to it at its times, as from cron"><input name="schedule" type="checkbox" defaultChecked=${!!s.schedule} /> Schedule: the model can message itself later</label>`}
     ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
     ${!inClaude && html`<label title="On, the model can look at image files in its workspace (read_image); only for a model that takes images, since an image in its context fails every request to one that doesn't"><input name="images" type="checkbox" defaultChecked=${!!s.images} /> Images: the model can look at them</label>`}

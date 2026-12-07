@@ -144,7 +144,7 @@ impl Worker<'_> {
             args.extend(["--disallowedTools".into(), QUESTIONS.into()]);
         }
         let channels = channels::note(self.app, &own, &claude_mcp::called("message_channel"));
-        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name), channels, context::logs(&self.s, &own)].into_iter().flatten().collect();
+        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name), channels, context::logs(&self.s, &own), own.schedule.then(|| crate::schedules::note(self.app, self.name, self.app.schedule_gap))].into_iter().flatten().collect();
         if !system.is_empty() {
             args.extend(["--append-system-prompt".into(), system.join("\n\n")]);
         }
@@ -344,6 +344,7 @@ impl Worker<'_> {
             let mut sandbox: Sandbox = all.sandbox.clone();
             sandbox.rw.extend(boards::of(self.app, &own).iter().map(|b| self.app.board_path(b).to_string_lossy().into_owned()));
             sandbox.ro.extend(context::readable(self.app, &self.s, &own));
+            sandbox.rw.extend(context::writable(self.app, self.name, &own));
             sandbox.ro.extend(command.iter().filter(|c| Path::new(c).is_absolute()).cloned()); // the program, and a script or loader it names
             // its login and sessions; not ~/.claude.json, its global settings, which a headless run does without,
             // and which Claude Code saves by putting a new file in its place, so a bind of it can go stale

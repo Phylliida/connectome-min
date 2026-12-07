@@ -164,7 +164,8 @@ since one holds the keys:
   otherwise; on, it has `read_image`), whether its requests are spliced (`splice`, off unless the
   file says otherwise; see Splicing below), whether the model reads its own `logs` (off unless the
   file says otherwise; on, its directory and a fork's parents' are bound read-only into its sandbox,
-  and its context says where), the tools it always allows (`allow`), its
+  and its context says where), whether it has a `schedule` (off unless the file says otherwise; see
+  Schedules below), the tools it always allows (`allow`), its
   `window`, `reserve`, the band its prompt folds in (`fold_above` and `fold_to`, always numbers: past
   `fold_above` tokens the context folds, down to `fold_to` or under it, and it never unfolds, neither
   back up to `fold_to` nor to fill room it has, so `config.unfold_below` goes unused; the band the window gives is what it leaves
@@ -289,6 +290,19 @@ each post `{id, from, text, at}` (`from` null for the user's, `at` when, in seco
 the hub alone writes both. A fork, and a new companion, are in no channel. Sessions can't yet read a channel's history
 beyond what they hear, but a session in a channel reads its posts.jsonl, read-only in its sandbox, as its context says. A Claude Code session posts with the same tool, which this server serves it as
 an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the channels it's in.
+
+Schedules (`app/src/schedules.rs`) are messages a session sends itself later, with no tool for them:
+a session with Schedule on (its settings panel) has `ROOT/.schedules/NAME/crontab`, bound read-write
+into its sandbox, which it edits as any file and the panel shows and edits too, each line with when it
+fires next. A line is cron's five fields (`*/30 9-17 * * 1-5 check the dashboard`), `@every 30m …`
+(s, m, h or d) or `@at 2026-12-08T09:00 …` (once), in local time; `#` starts a comment. At each time
+its message comes to the session from `cron`, the way a channel's post comes, ending with the line
+that fired; a line fires at most once every 5 minutes (`--schedule-gap SECONDS`), and one due while
+the server was down fires once as it comes back. What fired is `ROOT/NAME/fired.jsonl`, `{line, at}`,
+which the sandbox can't write; a line is known by its text, so an edited line is a new one. Nothing
+polls: the hub waits for the soonest line as it waits for what it's told, and a thread blocked on
+inotify tells it when a crontab changes, whoever changed it, the user's editor too; a line that
+can't be read is told to the session, once, as it's read.
 
 Boards (`app/src/boards.rs`) are kanban boards kept as files, which sessions work on with the tools
 they have. A board is `ROOT/.boards/NAME/`: `board.json` (its columns' order and its description),

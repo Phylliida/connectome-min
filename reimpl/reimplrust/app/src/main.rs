@@ -19,6 +19,7 @@ mod api;
 mod boards;
 mod chatgpt;
 mod responses;
+mod schedules;
 mod share;
 mod channels;
 mod claude;
@@ -53,6 +54,7 @@ pub struct App {
     mcp_config: Option<String>, // their config's JSON, which Claude Code sessions are given (claude.rs)
     bash: bool,            // whether a session with a workspace has bash
     limit: Duration,       // a tool call's time
+    schedule_gap: u64,     // the least seconds between a schedule's line firing again (schedules.rs)
     hub: Sender<hub::Routed>,
 }
 
@@ -93,6 +95,7 @@ fn main() {
     let root = PathBuf::from(arg("--root", "sessions"));
     std::fs::create_dir_all(&root).expect("--root");
     let limit = Duration::from_secs_f64(arg("--tool-timeout", "600").parse().expect("--tool-timeout"));
+    let schedule_gap = arg("--schedule-gap", "300").parse().expect("--schedule-gap: seconds");
     let mcp_config = std::fs::read_to_string(arg("--mcp", &root.join("mcp.json").to_string_lossy())).ok();
     let mcp = mcp_config.as_ref().map_or_else(Vec::new, |config| mcp::servers(&json::parse(config.as_bytes()).expect("--mcp: JSON"), limit));
     let (told, inbox) = channel();
@@ -102,13 +105,15 @@ fn main() {
         panic!("--upstream {upstream}: not a URL like https://api.anthropic.com");
     }
     let https = flag("--https").then(|| arg("--https", ""));
-    let app: &'static App = Box::leak(Box::new(App { logins: Default::default(), root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, hub: told }));
+    let app: &'static App = Box::leak(Box::new(App { logins: Default::default(), root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, schedule_gap, hub: told }));
     if !app.settings_path().exists() {
         settings::write(&app.settings_path(), &Settings::first()).expect("settings.json");
     } else if let Err(e) = settings::upgrade(&app.settings_path()) {
         eprintln!("{e}"); // the page says so too, at each use
     }
     std::thread::spawn(move || hub::hub(app, inbox));
+    let hub = app.hub.clone();
+    std::thread::spawn(move || schedules::watch(app, hub));
     let listener = TcpListener::bind(&app.addr).expect("--addr");
     if let Some(addr) = &app.https {
         // bound before the certificate is made, so a mistyped address leaves none made for it

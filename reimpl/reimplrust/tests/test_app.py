@@ -2560,6 +2560,78 @@ def attached(tls, ca) -> str:
         mock.shutdown()
 
 
+def scheduled(tls, ca) -> str:
+    """Schedules, with a gap of 1 s between a line's firings (--schedule-gap): the session writes its
+    crontab with bash, in its sandbox, and each line's message comes to it from cron at its times, a
+    turn of its own; a line it can't read it's told of. A crontab edited by hand, with no step to read
+    it after, is read again at once (inotify): an @at line fires once, and a line taken out stops. The
+    page sees when each line fires next. A line due while the server was down fires once as it comes
+    back, not once a missed time. With Schedule off, nothing fires."""
+    port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
+    mock = serve(mock_port, tls)
+    app = launch(root, port, ca, '--schedule-gap', '1')
+    crontab = Path(root, '.schedules', 'clock', 'crontab')
+    crons = lambda: [words(m) for m in call(port, '/api/s/clock/messages') if m['participant'] == 'cron']
+    said = lambda what: [t for t in crons() if t.startswith(what)]
+    local = lambda t: time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(t))
+
+    def until(check, seconds, why):
+        for _ in range(int(seconds * 10)):
+            if check():
+                return
+            time.sleep(0.1)
+        raise SystemExit(f'{why}: cron said {crons()}')
+    try:
+        configure(root, f'https://localhost:{mock_port}', 12000, 2381, 595.25)
+        everything = json.loads(Path(root, 'settings.json').read_text())
+        everything['sandbox'].update(rw=[], network=False)   # /tmp, where root is, out of sight
+        Path(root, 'settings.json').write_text(json.dumps(everything))
+        call(port, '/api/sessions', {'name': 'clock', 'workspace': work})
+        call(port, '/api/s/clock/settings', {'sandbox': True, 'schedule': True, 'allow': ['bash']})
+        say(port, 'clock', 'call ' + json.dumps([['bash', {'command': f"printf '@every 2s echo tick\\nnot a line\\n' > {crontab}"}]]))
+        until(lambda: len(said('echo tick')) >= 2, 10, 'a line written in the sandbox never fired twice')
+        if not any('line 2, "not a line"' in t for t in crons()):
+            raise SystemExit(f'a line that can\'t be read was never told of: {crons()}')
+        context = [words(m) for m in call(port, '/api/s/clock/messages') if m['participant'] == 'context'][-1]
+        if f'Your schedule is the file {crontab}' not in context:
+            raise SystemExit(f'the context message says {context!r}')
+        fired = [json.loads(line) for line in Path(root, 'clock', 'fired.jsonl').read_text().splitlines()]
+        if any(b['at'] - a['at'] < 1 for a, b in zip(fired, fired[1:])) or {f['line'] for f in fired} != {'@every 2s echo tick'}:
+            raise SystemExit(f'fired as {fired}')
+        once = f'@at {local(time.time() + 2)} echo once'
+        crontab.write_text(once + '\n')   # by hand: no step reads it
+        until(lambda: said('echo once'), 8, 'an @at line written by hand never fired')
+        ticks = len(said('echo tick'))
+        time.sleep(3)
+        if len(said('echo once')) != 1 or len(said('echo tick')) != ticks:
+            raise SystemExit(f'after the hand edit, cron said {crons()}')
+        shown = call(port, '/api/s/clock/schedule')
+        if shown['lines'] != [{'line': once, 'next': None}] or shown['errors']:
+            raise SystemExit(f'the page sees the schedule as {shown}')
+        call(port, '/api/s/clock/schedule', {'text': '@every 3s echo again\n'})   # from the page
+        until(lambda: said('echo again'), 8, 'a line saved from the page never fired')
+        settle(port, 'clock')
+        app.terminate()
+        app.wait()
+        time.sleep(7)   # two or three times missed
+        before = len([l for l in Path(root, 'clock', 'fired.jsonl').read_text().splitlines() if 'echo again' in l])
+        app = launch(root, port, ca, '--schedule-gap', '1')
+        time.sleep(2)
+        caught_up = [l for l in Path(root, 'clock', 'fired.jsonl').read_text().splitlines() if 'echo again' in l]
+        if len(caught_up) != before + 1:
+            raise SystemExit(f'after 7 s down, a line every 3 s fired {len(caught_up) - before} times as the server came back')
+        call(port, '/api/s/clock/settings', {'schedule': False})
+        settle(port, 'clock')
+        quiet = len(crons())
+        time.sleep(4)
+        if len(crons()) != quiet:
+            raise SystemExit(f'with Schedule off, cron still said {crons()[quiet:]}')
+        return f'{len(crons())} messages from cron, one caught up after a restart'
+    finally:
+        app.terminate()
+        mock.shutdown()
+
+
 modeled = []   # the requests Model took, as it took them
 
 
@@ -2927,7 +2999,7 @@ def main(turns=60):
              'companion': lambda: accompanied((cert, key), ca), 'lifted': lambda: lifted((cert, key), ca), 'channels': lambda: channeled((cert, key), ca),
              'boards': lambda: boarded((cert, key), ca), 'gateway': lambda: gatewayed((cert, key), ca),
              'claude': lambda: clauded((cert, key), ca), 'fold': lambda: folded((cert, key), ca), 'spliced': lambda: spliced((cert, key), ca),
-             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca), 'attached': lambda: attached((cert, key), ca)}
+             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca), 'attached': lambda: attached((cert, key), ca), 'scheduled': lambda: scheduled((cert, key), ca)}
     running = [forked.Process(target=part, args=(name, run, done)) for name, run in parts.items()]
     summaries, totals, failure = {}, {'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0}, None
     try:
@@ -2952,7 +3024,7 @@ def main(turns=60):
         print(failure)
         return 1
     print(f'{totals["chat"]} chat turns and {totals["memory"]} memory requests; {summaries["chat"]}; {totals["bytes"] // 1024} KB of requests streamed '
-          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}; {summaries["attached"]}')
+          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}; {summaries["attached"]}; {summaries["scheduled"]}')
     return 0
 
 

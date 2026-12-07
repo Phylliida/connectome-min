@@ -93,6 +93,7 @@ impl Setup {
         let mut sandbox = all.sandbox;
         sandbox.rw.extend(reach.iter().map(|p| p.to_string_lossy().into_owned()));
         sandbox.ro.extend(context::readable(app, &s, &settings));
+        sandbox.rw.extend(context::writable(app, name, &settings));
         let sandbox = settings.sandbox.then_some(sandbox);
         let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, all.search.as_deref(), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);

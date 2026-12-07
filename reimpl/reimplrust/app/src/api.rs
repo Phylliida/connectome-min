@@ -206,6 +206,14 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
             made.recv().expect("the session's thread answers").map(|()| Some(state(app, fork, &app.session(fork))))
         }
         ("POST", ["settings"]) => app.ask_session(name, |reply| Msg::Tune(body.clone(), reply)).map(|()| Some(state(app, name, &s))),
+        ("GET", ["schedule"]) => Ok(Some(app.ask(|reply| Routed::Schedule(name.into(), reply)))),
+        ("POST", ["schedule"]) => { // {text}: the crontab replaced, whole, which the hub then reads again (schedules::watch)
+            let text = body["text"].as_str().ok_or("a crontab's text")?;
+            crate::schedules::make(app, name);
+            let (path, new) = (app.schedule_dir(name).join("crontab"), app.schedule_dir(name).join("crontab.new"));
+            std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path)).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+            Ok(Some(obj! {}))
+        }
         ("POST", ["draft"]) => {
             let text = body["text"].as_str().ok_or("a draft's text")?.to_string();
             app.ask(|reply| Routed::Draft(name.into(), text, reply)).map(|()| Some(Value::Null))

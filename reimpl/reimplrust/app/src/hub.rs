@@ -4,10 +4,10 @@
 //! time one is told something), each session's pages and what they hear (Live), and the pages
 //! following each channel.
 
-use crate::{api::Shown, boards, claude::Limits, channels::{self, Post, Posted}, companion::Heard, costs::{Fold, Spent}, llm::Piece, settings::{self, Formed, SessionSettings, Settings}, work::{work, Memory, DENIED, STOPPED}, App};
+use crate::{api::Shown, boards, schedules::{self, Schedules}, claude::Limits, channels::{self, Post, Posted}, companion::Heard, costs::{Fold, Spent}, llm::Piece, settings::{self, Formed, SessionSettings, Settings}, work::{work, Memory, DENIED, STOPPED}, App};
 use connectome::json::Value;
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, sync::mpsc::{channel, Receiver, SendError, Sender}};
+use std::{collections::{HashMap, VecDeque}, sync::mpsc::{channel, Receiver, RecvTimeoutError, SendError, Sender}, time::Duration};
 
 /// What the hub is told: a message about a session; a change to settings.json, answered with the
 /// settings it leaves; Auto turned on or off for a session and its partner, answered with whether
@@ -16,8 +16,9 @@ use std::{collections::{HashMap, VecDeque}, sync::mpsc::{channel, Receiver, Send
 /// follows a channel from now on (its posts as they're logged), answered once it does; a change from
 /// the page to a board (boards::apply), whose owners then hear what it changed; from a session's
 /// thread, a step that ran tools, after which the boards it's on are looked at again (boards::changes);
-/// or, from the gateway, an exchange it forwarded, which joins the recording of the Claude Code
-/// session that sent it (gateway.rs).
+/// from the gateway, an exchange it forwarded, which joins the recording of the Claude Code session
+/// that sent it (gateway.rs); from the schedules' watcher, a session's crontab changed; or a page's
+/// ask for a session's schedule, answered with it and when its lines fire next (schedules.rs).
 pub enum Routed {
     To(String, Msg),
     Provide(Value, Sender<Result<Settings, String>>),
@@ -31,6 +32,8 @@ pub enum Routed {
     Board(String, Value, Sender<Result<(), String>>),
     Stepped(String),
     Exchange(String, Value),
+    Crontab(String),
+    Schedule(String, Sender<Value>),
 }
 
 /// A job for a session's thread: a turn with a message, or without (None) one that continues the log;
@@ -177,9 +180,33 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
     let (mut sessions, mut watching): (HashMap<String, Live>, Watching) = (HashMap::new(), HashMap::new());
     // the boards as they are now: a change from here on is news
     let mut seen: HashMap<String, boards::Seen> = boards::listing(app).as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|b| (b.to_string(), boards::seen(app, b))).collect();
-    for routed in inbox {
+    // the schedules' lines, and when the soonest fires, which the hub waits for as it waits for what it's told
+    let mut schedules = Schedules::new(app, app.schedule_gap);
+    loop {
+        let due = schedules.due(app);
+        tell(app, &mut sessions, due);
+        let routed = match schedules.deadline() {
+            Some(at) => match inbox.recv_timeout(Duration::from_secs(at.saturating_sub(schedules::now()))) {
+                Ok(routed) => routed,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match inbox.recv() { Ok(routed) => routed, Err(_) => return },
+        };
         match routed {
-            Routed::To(name, msg) => live(app, &mut sessions, &name).handle(app, &name, msg),
+            Routed::To(name, msg) => {
+                let tuned = matches!(msg, Msg::Tune(..));
+                live(app, &mut sessions, &name).handle(app, &name, msg);
+                if tuned { // its schedule turned on or off
+                    let told = schedules.changed(app, &name).map(|heard| (name.clone(), heard));
+                    tell(app, &mut sessions, told.into_iter().collect());
+                }
+            }
+            Routed::Crontab(name) => {
+                let told = schedules.changed(app, &name).map(|heard| (name.clone(), heard));
+                tell(app, &mut sessions, told.into_iter().collect());
+            }
+            Routed::Schedule(name, reply) => drop(reply.send(schedules.shown(app, &name))),
             Routed::Provide(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.provide(&v)))),
             Routed::Preset(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.preset(&v)))),
             Routed::Transcription(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.transcribe(&v)))),
