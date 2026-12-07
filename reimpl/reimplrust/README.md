@@ -197,7 +197,7 @@ JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
 request after it; off by default for the same reason, for models that take no images), `web_search` (failing unless settings.json names a SearXNG server: a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
-back as text, each one's title, address, date when known and excerpt), `ask_user` (failing while the
+back as text, each one's title, address, date when known and excerpt; one search every 2 s at most, across all sessions, a call waiting for its turn), `ask_user` (failing while the
 session's `questions` is off: one to four questions, each with two to four options to pick, one or
 several, which the page shows as Claude Code's questions are shown, with Other, an answer of your own
 that's picked like the options (typing there picks it; blank, it gives nothing), and notes; the call's
