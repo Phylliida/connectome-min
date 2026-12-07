@@ -183,8 +183,12 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
     // the schedules' lines, and when the soonest fires, which the hub waits for as it waits for what it's told
     let mut schedules = Schedules::new(app, app.schedule_gap);
     loop {
-        let due = schedules.due(app);
-        tell(app, &mut sessions, due);
+        // a round of the schedules, or a message, that fails (a file the library can't read, as a hand
+        // can leave it) fails alone: the hub goes on, for every other session
+        guarded("firing schedules", || {
+            let due = schedules.due(app);
+            tell(app, &mut sessions, due);
+        });
         let routed = match schedules.deadline() {
             Some(at) => match inbox.recv_timeout(Duration::from_secs(at.saturating_sub(schedules::now()))) {
                 Ok(routed) => routed,
@@ -193,7 +197,7 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
             },
             None => match inbox.recv() { Ok(routed) => routed, Err(_) => return },
         };
-        match routed {
+        guarded("a message", || match routed {
             Routed::To(name, msg) => {
                 let tuned = matches!(msg, Msg::Tune(..));
                 live(app, &mut sessions, &name).handle(app, &name, msg);
@@ -232,7 +236,15 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
                     tell(app, &mut sessions, told);
                 }
             }
-        }
+        });
+    }
+}
+
+/// `work` done, or, if it panics, reported (the panic itself is on stderr already) and left; whoever
+/// waited on an answer from it then has none, which fails their request alone.
+fn guarded(what: &str, work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        eprintln!("the hub: {what} failed, as the panic above says; it goes on without it");
     }
 }
 

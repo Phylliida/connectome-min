@@ -19,7 +19,7 @@
 
 use crate::{companion::Heard, hub::Routed, App};
 use connectome::{json::Value, obj};
-use std::{collections::{BTreeMap, HashMap}, ffi::CString, os::unix::ffi::OsStrExt, path::PathBuf, sync::mpsc::Sender, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::{BTreeMap, HashMap}, ffi::CString, panic::AssertUnwindSafe, os::unix::ffi::OsStrExt, path::PathBuf, sync::mpsc::Sender, time::{SystemTime, UNIX_EPOCH}};
 
 /// Who a schedule's messages come from.
 pub const FROM: &str = "cron";
@@ -234,7 +234,10 @@ impl Schedules {
             let due: Vec<String> = schedule.next.iter().filter(|&(_, &at)| at <= now).map(|(text, _)| text.clone()).collect();
             for text in due {
                 let Some(line) = schedule.lines.iter().find(|l| l.text == text) else { continue };
-                app.session(name).append("fired", obj! {"line" => text.as_str(), "at" => now});
+                // it fires even if its log can't take the record (a hand edit), so the line still waits its gap
+                if std::panic::catch_unwind(AssertUnwindSafe(|| app.session(name).append("fired", obj! {"line" => text.as_str(), "at" => now}))).is_err() {
+                    eprintln!("schedules: {name}'s fired.jsonl can't be added to, as the panic above says");
+                }
                 let when = local(now);
                 told.push((name.clone(), Heard { from: FROM.into(), text: format!("{}\n\n(From your crontab at {:02}:{:02}: {text})", line.message, when.tm_hour, when.tm_min) }));
                 match line.when.after(now) {
@@ -257,12 +260,18 @@ impl Schedules {
     }
 }
 
-/// When each line of session `name`'s last fired, by its text.
+/// When each line of session `name`'s last fired, by its text; none if its log can't be read (a hand
+/// edit), so the schedule goes on as if nothing had fired.
 fn last_fired(app: &App, name: &str) -> HashMap<String, u64> {
-    let s = app.session(name);
-    let n = s.count("fired");
-    if n == 0 { return HashMap::new() }
-    s.span("fired", 0, n - 1).filter_map(|r| Some((r["line"].as_str()?.to_string(), r["at"].as_u64()?))).collect()
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let s = app.session(name);
+        let n = s.count("fired");
+        if n == 0 { return HashMap::new() }
+        s.span("fired", 0, n - 1).filter_map(|r| Some((r["line"].as_str()?.to_string(), r["at"].as_u64()?))).collect()
+    })).unwrap_or_else(|_| {
+        eprintln!("schedules: {name}'s fired.jsonl can't be read, as the panic above says; its lines go on as if none had fired");
+        HashMap::new()
+    })
 }
 
 /// What a session's context says of its schedule, if it has one on.

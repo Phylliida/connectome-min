@@ -107,14 +107,22 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     };
     let query: Query = query.split('&').filter_map(|kv| kv.split_once('=')).filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    let reply = match (method, parts.as_slice()) {
+    // the page and its files, and Claude Code's MCP server for a session (claude_mcp.rs), answered as they are
+    match (method, parts.as_slice()) {
         ("GET", []) => return send(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
         ("GET", ["libs.js"]) => return send(&mut stream, "200 OK", "text/javascript; charset=utf-8", LIBS.as_bytes()),
         ("GET", ["katex.css"]) => return send(&mut stream, "200 OK", "text/css; charset=utf-8", KATEX_CSS.as_bytes()),
-        ("GET", ["fonts", font]) => match FONTS.get_file(font) {
-            Some(file) => return send(&mut stream, "200 OK", "font/woff2", file.contents()),
-            None => Err("not found".into()),
+        ("GET", ["fonts", font]) if FONTS.get_file(font).is_some() => return send(&mut stream, "200 OK", "font/woff2", FONTS.get_file(font).expect("there").contents()),
+        ("POST", ["mcp", name]) if named(name) && app.root.join(name).is_dir() => return match claude_mcp::answer(app, name, &body) {
+            Some(answer) => send(&mut stream, "200 OK", "application/json", json::to_string(&answer).as_bytes()),
+            None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification
         },
+        (_, ["mcp", _]) => return fail(&mut stream, "405 Method Not Allowed", "the session's MCP server takes only POSTs"),
+        _ => {}
+    }
+    // a route that panics (a session's files the library can't read, as a hand can leave them) fails
+    // this request alone, said as its error, unless it had begun to answer
+    let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
@@ -136,13 +144,8 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         (_, ["api", "c", name, ..]) => Err(format!("no channel {name}")),
         (_, ["api", "b", name, rest @ ..]) if named(name) && app.board_exists(name) => on_board(app, method, name, rest, &body),
         (_, ["api", "b", name, ..]) => Err(format!("no board {name}")),
-        ("POST", ["mcp", name]) if named(name) && app.root.join(name).is_dir() => return match claude_mcp::answer(app, name, &body) {
-            Some(answer) => send(&mut stream, "200 OK", "application/json", json::to_string(&answer).as_bytes()),
-            None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification
-        },
-        (_, ["mcp", _]) => return fail(&mut stream, "405 Method Not Allowed", "the session's MCP server takes only POSTs"),
         _ => Err("not found".into()),
-    };
+    })).unwrap_or_else(|why| Err(format!("the session's files can't be read as they are: {}", said(why))));
     match reply {
         Ok(None) => Ok(()),
         Ok(Some(v)) => send(&mut stream, "200 OK", "application/json", json::to_string(&v).as_bytes()),
@@ -436,10 +439,13 @@ fn covers(s: &Session, cfg: &Config) -> Vec<Vec<(u64, u64)>> {
 fn sessions(app: &App) -> Value {
     let names: BTreeSet<String> = std::fs::read_dir(&app.root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)).collect();
     Value::Array(names.iter().map(|name| {
-        let (s, own) = (app.session(name), app.profile(name).ok());
-        let workspace = own.as_ref().and_then(|p| p.workspace.as_ref()).map(|w| w.to_string_lossy().into_owned());
-        let (companion, accompanies) = own.map_or((None, None), |p| (p.companion, p.accompanies));
-        obj! {"name" => name.as_str(), "messages" => s.count("messages"), "parent" => parent(&s), "workspace" => workspace, "companion" => companion, "accompanies" => accompanies}
+        // one whose files can't be read is listed as broken, the rest as they are
+        catch_unwind(AssertUnwindSafe(|| {
+            let (s, own) = (app.session(name), app.profile(name).ok());
+            let workspace = own.as_ref().and_then(|p| p.workspace.as_ref()).map(|w| w.to_string_lossy().into_owned());
+            let (companion, accompanies) = own.map_or((None, None), |p| (p.companion, p.accompanies));
+            obj! {"name" => name.as_str(), "messages" => s.count("messages"), "parent" => parent(&s), "workspace" => workspace, "companion" => companion, "accompanies" => accompanies}
+        })).unwrap_or_else(|why| obj! {"name" => name.as_str(), "messages" => 0, "broken" => said(why)})
     }).collect())
 }
 

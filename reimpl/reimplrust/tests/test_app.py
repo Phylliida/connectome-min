@@ -2585,7 +2585,9 @@ def scheduled(tls, ca) -> str:
     turn of its own; a line it can't read it's told of. A crontab edited by hand, with no step to read
     it after, is read again at once (inotify): an @at line fires once, and a line taken out stops. The
     page sees when each line fires next. A line due while the server was down fires once as it comes
-    back, not once a missed time. With Schedule off, nothing fires."""
+    back, not once a missed time. A fired.jsonl the library can't read (a hand edit) fails neither the
+    line nor the hub, and a session whose log it can't read is listed as broken, its requests answered
+    with why, the rest as they are. With Schedule off, nothing fires."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
     app = launch(root, port, ca, '--schedule-gap', '1')
@@ -2639,6 +2641,21 @@ def scheduled(tls, ca) -> str:
         caught_up = [l for l in Path(root, 'clock', 'fired.jsonl').read_text().splitlines() if 'echo again' in l]
         if len(caught_up) != before + 1:
             raise SystemExit(f'after 7 s down, a line every 3 s fired {len(caught_up) - before} times as the server came back')
+        with open(Path(root, 'clock', 'fired.jsonl'), 'a') as fired:   # a hand edit the library can't read, as the line goes on firing
+            fired.write('not a record\n')
+        Path(root, 'broken').mkdir()                                    # and a session whose log it can't read
+        Path(root, 'broken', 'messages.jsonl').write_text('{"participant": "user"}\n')
+        again = len(said('echo again'))
+        until(lambda: len(said('echo again')) > again, 10, 'with its fired.jsonl unreadable, a line stopped firing')
+        listed = {s['name']: s for s in call(port, '/api/sessions')}
+        if listed['clock']['messages'] == 0 or 'broken' not in listed['broken']:
+            raise SystemExit(f'with a session\'s log unreadable, the sessions listed as {listed}')
+        try:
+            call(port, '/api/s/broken/messages')
+            raise SystemExit('the messages of a log that can\'t be read were answered')
+        except urllib.error.HTTPError as error:
+            if error.code != 400 or "can't be read" not in json.loads(error.read())['error']:
+                raise
         call(port, '/api/s/clock/settings', {'schedule': False})
         settle(port, 'clock')
         quiet = len(crons())

@@ -3,18 +3,6 @@
 Found by an independent audit (2026-10-19), kept for later. Each was reproduced or traced through
 the code; none is fixed yet.
 
-## A hand-edited log the library can't read breaks the page's API, for every session
-
-`GET /api/sessions`, `GET /api/s/NAME`, `/messages`, `/layer`, `/fork`, `/settings`, `/say` and
-`/continue` read the log directly, and the library panics on a record it can't read
-(`connectome/src/store.rs`: `count`'s "a record id", `read`, `scan`, `last`). `api::handle` runs on
-a thread whose panic isn't caught (`main.rs`), so the connection resets. Only the stream
-(`api::follow`) and the session's thread catch it. One session whose log has, say, a message
-without an `id` makes `GET /api/sessions` fail, so the sidebar loads none of them.
-
-Fix: catch a panic per request in `api::handle` and answer it as an error, and in `sessions` per
-session (marking that one broken), the way `follow` does.
-
 ## A fork whose parent is deleted can't be read, and opening it makes the parent's directory again
 
 `Session::open` (`connectome/src/store.rs`) creates its directory, and opens its parent's from
