@@ -55,6 +55,20 @@ const STDERR_KEPT: usize = 4000;
 /// How long a turn waits for the rest of Claude Code's stderr once it has exited.
 const STDERR_WAIT: Duration = Duration::from_secs(1);
 
+/// Claude Code's tools that ask before they run, as the page offers them to allow before a session's
+/// first run has said which it has.
+const ASKING: [&str; 6] = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"];
+
+/// The tools the page offers a Claude Code session to allow ahead of their calls: those Claude Code said
+/// it has (ASKING, before it has said), but its questions, which only the user answers, and this server's
+/// own, which it runs without asking (claude_mcp.rs); then any the session allows that aren't among them.
+pub fn offered(own: &crate::settings::SessionSettings) -> Vec<String> {
+    let said: Vec<String> = if own.claude_tools.is_empty() { ASKING.map(String::from).into() } else { own.claude_tools.clone() };
+    let mut offered: Vec<String> = said.into_iter().filter(|t| t != QUESTIONS && !t.starts_with(&claude_mcp::called(""))).collect();
+    offered.extend(own.allow.iter().filter(|t| !offered.contains(t)).cloned().collect::<Vec<_>>());
+    offered
+}
+
 /// How session `name` runs Claude Code, if its provider is a Claude Code one.
 pub fn command(app: &App, name: &str) -> Result<Option<Vec<String>>, String> {
     let (all, own) = (app.settings()?, app.profile(name)?);
@@ -67,7 +81,7 @@ pub fn command(app: &App, name: &str) -> Result<Option<Vec<String>>, String> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Said {
-    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String },
+    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String, #[serde(default)] tools: Vec<String> },
     StreamEvent { event: Value, parent_tool_use_id: Option<String> },
     Assistant { message: Message, parent_tool_use_id: Option<String> },
     User { message: Message, parent_tool_use_id: Option<String>, #[serde(default, rename = "isReplay")] is_replay: bool },
@@ -222,12 +236,14 @@ impl Worker<'_> {
                 Err(e) => break Err(format!("Claude Code {version} wrote a line connectome-web can't read ({e}): {}", line.chars().take(300).collect::<String>())),
             };
             match said {
-                Said::System { subtype, claude_code_version } if subtype == "init" => {
+                Said::System { subtype, claude_code_version, tools } if subtype == "init" => {
                     version = claude_code_version;
-                    if !resuming { // Claude Code has started the session: later turns resume it
-                        if let Err(e) = self.app.ask_session(self.name, |answer| Msg::Tune(obj! {"claude_session" => id.as_str()}, answer)) {
-                            break Err(format!("keeping Claude Code's session {id}: {e}"));
-                        }
+                    // Claude Code has started the session: later turns resume it; and the tools it has, which the page offers to allow
+                    let mut kept = obj! {};
+                    if !resuming { kept["claude_session"] = id.as_str().into() }
+                    if tools != own.claude_tools { kept["claude_tools"] = tools.into() }
+                    if kept.as_object().is_some_and(|k| !k.is_empty()) && let Err(e) = self.app.ask_session(self.name, |answer| Msg::Tune(kept, answer)) {
+                        break Err(format!("keeping Claude Code's session {id}: {e}"));
                     }
                 }
                 Said::StreamEvent { event, parent_tool_use_id: None } => match serde_json::from_value(event) {

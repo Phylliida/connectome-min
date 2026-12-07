@@ -49,6 +49,7 @@ import json
 import multiprocessing
 import os
 import queue
+import random
 import re
 import signal
 import ssl
@@ -364,9 +365,17 @@ def serve(port: int, tls: tuple[str, str] | None = None, handler=Mock) -> Thread
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    """A port free now, picked at random below the kernel's ephemeral range (32768 up), which it never
+    hands out on its own: a part that stops its app and starts it again on its port keeps it, where a
+    port the kernel picked (bind to 0) could go to another part's free_port meanwhile."""
+    while True:
+        port = random.randrange(20000, 32768)
+        with socket.socket() as s:
+            try:
+                s.bind(('127.0.0.1', port))
+                return port
+            except OSError:
+                continue
 
 
 def call(port, path, body=None):
@@ -1273,6 +1282,7 @@ def presetted(port, root, ca):
         upgraded, mode = json.loads(Path(old_root, 'settings.json').read_text()), os.stat(os.path.join(old_root, 'settings.json')).st_mode & 0o777
     finally:
         old_app.terminate()
+        old_app.wait()   # gone, so the next launch has its port
     if kept != 'from before presets' or upgraded != {**{k: v for k, v in written.items() if k != 'defaults'}, 'presets': {'default': written['defaults']}} or mode != 0o600:
         raise SystemExit(f'settings.json from before presets, as the app started, became {upgraded} (mode {mode:o}), and a session made then has the system prompt {kept!r}')
     both = {**upgraded, 'defaults': {**written['defaults'], 'system': 'beside presets'}}   # defaults beside presets, as only a hand could write: left as they are
@@ -2347,6 +2357,8 @@ def clauded(tls, ca) -> str:
         Path(root, 'settings.json').write_text(json.dumps(everything))
         call(port, '/api/sessions', {'name': 'cc', 'workspace': work})
         call(port, '/api/s/cc/settings', {'provider': 'code', 'model': 'fake', 'sandbox': True})
+        if (offered := call(port, '/api/s/cc')['tools']) != ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch']:   # to allow ahead, before Claude Code has said its own
+            raise SystemExit(f'before its first run, a Claude Code session offers the tools {offered}')
         if (said := say(port, 'cc', 'hello')[0]) != 'You said: hello':
             raise SystemExit(f'Claude Code\'s reply streamed as {said!r}')
         state = call(port, '/api/s/cc')
@@ -2382,7 +2394,7 @@ def clauded(tls, ca) -> str:
             raise SystemExit(f'the denied call was logged as {log()[-2]}')
         say(port, 'cc', 'call Edit', {'Edit': 'always'})
         asked = len(seen['asked'])
-        if say(port, 'cc', 'call Edit')[0] != 'Calling.It ran.' or seen['asked'][asked:] or call(port, '/api/s/cc')['tools'] != ['Edit']:
+        if say(port, 'cc', 'call Edit')[0] != 'Calling.It ran.' or seen['asked'][asked:] or call(port, '/api/s/cc')['tools'] != ['Bash', 'Write', 'Edit']:   # the tools fake_claude says it has, then the one allowed
             raise SystemExit(f'a call to a tool always allowed asked about {seen["asked"][asked:]}, the tools listed are {call(port, "/api/s/cc")["tools"]}')
         asked = len(seen['asked'])
         said = say(port, 'cc', 'delegate Bash')[0]

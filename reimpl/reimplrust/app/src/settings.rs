@@ -164,6 +164,7 @@ pub struct SessionSettings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub channels: BTreeMap<String, Membership>, // the channels it's in, by name (channels.rs)
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub boards: BTreeSet<String>,  // the boards it's on (boards.rs), which take a workspace, and not being a companion
     #[serde(default, skip_serializing_if = "Option::is_none")] pub claude_session: Option<String>, // on a Claude Code provider, the session Claude Code keeps, once started (claude.rs)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub claude_tools: Vec<String>, // the tools Claude Code said it has as its last run started, which the page offers to allow (claude::offered)
 }
 
 /// What a session's logs have done that some settings must then stay for: whether a chunk has closed

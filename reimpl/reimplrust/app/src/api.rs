@@ -411,9 +411,9 @@ fn state(app: &App, name: &str, s: &Session) -> Value {
         prompt: costs::prompted(s),
         limits: costs::limits(s),
         settings: app.profile(name).ok(),
-        // Claude Code's tools are its own, which it asks about as it calls them: those the session always allows
+        // Claude Code's tools are its own, which it asks about as it calls them: those it has, to allow ahead
         tools: match (claude::command(app, name), app.profile(name)) {
-            (Ok(Some(_)), Ok(own)) => own.allow.into_iter().collect(),
+            (Ok(Some(_)), Ok(own)) => claude::offered(&own),
             _ => setup.as_ref().map_or(vec![], |x| x.tools.asking().into_iter().map(String::from).collect()),
         },
         overhead: setup.as_ref().map_or(0.0, |x| x.overhead),

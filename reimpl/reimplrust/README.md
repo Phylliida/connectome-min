@@ -466,8 +466,10 @@ log, headed "a subagent asks"; Claude Code's questions (AskUserQuestion) show on
 questions, each with its options to pick (several, when it takes several), an answer of your own and
 notes, with Answer and Decline, and the call runs with your answers (its input's `answers` and
 `annotations`, by question, as an Agent SDK host gives them), even if the session always allows the
-tool, since only you can answer them; and the
-tools the session always allows are its chips. Claude Code keeps the conversation, in a session
+tool, since only you can answer them; and its chips are the tools Claude Code said it has as its
+last run started (`claude_tools` in its settings; before its first, Bash, Edit, Write, NotebookEdit,
+WebFetch and WebSearch), but its questions and this server's own, then any other it always allows,
+so a tool can be allowed before its first call. Claude Code keeps the conversation, in a session
 of its own that the first turn starts (`claude_session` in the session's settings, once Claude
 Code has started it) and later turns resume. A turn's cost, as Claude Code's result counts it,
 joins the session's costs. Stop kills Claude Code and what it started, the reply joining the log as
