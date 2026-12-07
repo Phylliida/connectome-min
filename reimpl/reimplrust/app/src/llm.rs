@@ -12,10 +12,21 @@ use std::{cell::Cell, io::{self, BufRead, BufReader, BufWriter, Write}, iter::Su
 use ureq::tls::{PemItem, TlsConfig};
 
 pub struct Llm {
+    pub chatgpt: Option<crate::chatgpt::Plan>,
     pub base: String, // e.g. https://api.anthropic.com
     pub key: String,
     pub agent: ureq::Agent,
     pub spent: Cell<Usage>, // what its replies used since it was last taken
+}
+
+impl crate::settings::SessionSettings {
+    /// The fields shared by a chat step and a memory request. Responses translates
+    /// the Messages API effort override to its own wire format.
+    pub fn request_head(&self, model: &str, max_tokens: f64, system: Option<&str>, tools: Option<&Value>) -> Value {
+        let effort = self.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        sparse(obj! {"model" => model, "max_tokens" => max_tokens, "system" => system,
+            "tools" => tools.cloned(), "output_config" => effort.map(|e| obj! {"effort" => e})})
+    }
 }
 
 /// What replies used, as their providers report it: dollars, if a provider prices them (OpenRouter
@@ -94,6 +105,9 @@ impl Llm {
     #[allow(clippy::too_many_arguments)]
     pub fn messages(&self, mut head: Value, turns: &[Turn], reader: &mut Reader, keep: bool, mut piece: impl FnMut(Piece) -> bool, stopped: &dyn Fn() -> bool, retrying: impl FnMut(usize, &str)) -> Result<Value, String> {
         head["stream"] = true.into();
+        if let Some(plan) = &self.chatgpt {
+            return crate::responses::messages(self, plan, &head, turns, reader, keep, &mut piece, stopped, retrying);
+        }
         retried(|| self.attempt(&head, turns, reader, keep, &mut piece), stopped, retrying, std::thread::sleep)
     }
 
@@ -181,7 +195,7 @@ pub enum Source<'a> { Request(&'a Value, &'a [Turn]), Reply(String) }
 /// `attempt`, tried until it succeeds, fails in a way that won't pass, or has failed once more than
 /// RETRIES has waits; `retrying` hears each retry (from 1) and why, then `wait` waits for it, a POLL
 /// at a time, and the user's stop (`stopped`) ends the waiting, failed.
-fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn() -> bool, mut retrying: impl FnMut(usize, &str), wait: impl Fn(Duration)) -> Result<T, String> {
+pub(crate) fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn() -> bool, mut retrying: impl FnMut(usize, &str), wait: impl Fn(Duration)) -> Result<T, String> {
     for (n, &pause) in RETRIES.iter().enumerate() {
         match attempt() {
             Err(Failed { why, passing: true }) => {
@@ -204,7 +218,7 @@ fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn()
 /// or a piece of the call's input (JSON). Serialized as {"thinking": piece} and so on.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Piece { Thinking(String), Text(String), Calling(String), Input(String) }
+pub enum Piece { Reasoning {}, Thinking(String), Text(String), Calling(String), Input(String) }
 
 /// The server-sent events that build a reply; any other passes. Claude Code passes them on too (claude.rs).
 /// A block's events name it by its index: llama.cpp's server starts each call and streams its input,
@@ -457,6 +471,19 @@ fn write_body(mut out: impl Write, head: &Value, turns: &[Turn], reader: &mut Re
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn messages_presets_only_override_effort_when_set() {
+        let mut settings = crate::settings::Settings::first();
+        let body = |s: &crate::settings::SessionSettings| s.request_head("@preset/coding", 4096.0, None, None);
+        assert!(body(&settings.presets["default"]).get("output_config").is_none());
+        settings.preset(&serde_json::json!({"name":"custom","from":"default","set":{"reasoning_effort":"high"}})).unwrap();
+        assert_eq!(body(&settings.presets["custom"])["output_config"], serde_json::json!({"effort":"high"}));
+        for clear in [Value::Null, " ".into()] {
+            settings.preset(&serde_json::json!({"name":"custom","set":{"reasoning_effort": clear}})).unwrap();
+            assert!(body(&settings.presets["custom"]).get("output_config").is_none());
+        }
+    }
 
     /// What retried makes of attempts that fail `fails` times (in a way that may pass, or not), the
     /// user stopping after `stop` retries: the outcome, the retries heard, and the time waited after each.

@@ -81,8 +81,8 @@ pub enum Msg {
     /// for Claude Code's questions (AskUserQuestion), answer, with what the user `given`: {answers,
     /// annotations}.
     Approve { id: String, answer: String, given: Value, reply: Sender<Result<(), String>> },
-    /// Whether a job runs, and the turns queued.
-    Status(Sender<(bool, Vec<Queued>)>),
+    /// Whether a job runs, the turns queued and the last interruption when idle.
+    Status(Sender<(bool, Vec<Queued>, Option<String>)>),
     /// A change to the session's settings (SessionSettings::tuned).
     Tune(Value, Sender<Result<(), String>>),
     /// A change to the session's place in a channel (channels::member).
@@ -180,9 +180,9 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
     for routed in inbox {
         match routed {
             Routed::To(name, msg) => live(app, &mut sessions, &name).handle(app, &name, msg),
-            Routed::Provide(v, reply) => drop(reply.send(settings::change(&app.settings_path(), |all: &mut Settings| all.provide(&v)))),
-            Routed::Preset(v, reply) => drop(reply.send(settings::change(&app.settings_path(), |all: &mut Settings| all.preset(&v)))),
-            Routed::Transcription(v, reply) => drop(reply.send(settings::change(&app.settings_path(), |all: &mut Settings| all.transcribe(&v)))),
+            Routed::Provide(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.provide(&v)))),
+            Routed::Preset(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.preset(&v)))),
+            Routed::Transcription(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.transcribe(&v)))),
             Routed::Draft(name, text, reply) => drop(reply.send(settings::write(&app.draft_path(&name), &text))),
             Routed::Auto(name, on, reply) => drop(reply.send(auto(app, &sessions, &name, on))),
             Routed::Post(p, reply) => drop(reply.send(post(app, &mut sessions, &mut watching, p))),
@@ -292,6 +292,7 @@ struct Live {
     handed: VecDeque<Queued>, // the user's messages a turn that takes them as it runs has, not yet taken in
     pages: Vec<Sender<Event>>,
     turn: Option<Turn>,
+    last_turn: LastTurn,
     awaiting: Option<Sender<Heard>>, // a call waiting for what the partner tells it next
 }
 
@@ -307,13 +308,30 @@ struct Turn {
     taking: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum LastTurn { Running, Ended { error: Option<String> } }
+
+impl LastTurn {
+    fn error_when_idle(&self) -> Option<String> {
+        match self {
+            Self::Running => Some("The server stopped before the last turn finished. Press Continue to resume.".into()),
+            Self::Ended { error } => error.clone(),
+        }
+    }
+    fn save(&self, app: &App, name: &str) {
+        if let Err(why) = settings::write(&app.turn_status_path(name), self) { eprintln!("{why}") }
+    }
+}
+
 impl Live {
     /// A session, its thread started.
     fn start(app: &'static App, name: &str) -> Live {
         let (jobs, queue) = channel();
+        let last_turn = settings::read(&app.turn_status_path(name)).unwrap_or(LastTurn::Ended { error: None });
         let name = name.to_string();
         std::thread::spawn(move || work(app, &name, queue));
-        Live { jobs, numbered: 0, sent: 0, idle: false, queued: VecDeque::new(), handed: VecDeque::new(), pages: vec![], turn: None, awaiting: None }
+        Live { jobs, numbered: 0, sent: 0, idle: false, queued: VecDeque::new(), handed: VecDeque::new(), pages: vec![], turn: None, last_turn, awaiting: None }
     }
 
     /// Job `id` to the session's thread.
@@ -407,7 +425,10 @@ impl Live {
                 }
                 let _ = followed.send(());
             }
-            Msg::Status(reply) => drop(reply.send((self.turn.is_some(), self.queue()))),
+            Msg::Status(reply) => {
+                let error = if self.turn.is_some() { None } else { self.last_turn.error_when_idle() };
+                let _ = reply.send((self.turn.is_some(), self.queue(), error));
+            }
             Msg::Tune(v, reply) => {
                 let formed = Formed::of(&app.session(name));
                 let tune = |all: Settings| settings::change(&app.profile_path(name), |old: &mut SessionSettings| old.tuned(&v, formed, &all).map(|new| *old = new));
@@ -416,6 +437,8 @@ impl Live {
             Msg::Member { channel, change, reply } => drop(reply.send(channels::member(app, name, &channel, &change))),
             Msg::OnBoard { board, on, reply } => drop(reply.send(boards::member(app, name, &board, on))),
             Msg::Start(id, stop) => {
+                self.last_turn = LastTurn::Running;
+                self.last_turn.save(app, name);
                 self.turn = Some(Turn { events: vec![], asked: HashMap::new(), stop: Some(stop), ended: false, taking: false });
                 self.send(Event::Turn(id));
             }
@@ -465,7 +488,13 @@ impl Live {
                 }
                 self.send(Event::Logged(n));
             }
-            Msg::Event(event) => self.send(event),
+            Msg::Event(event) => {
+                if let Event::End(why) = &event {
+                    self.last_turn = LastTurn::Ended { error: why.clone() };
+                    self.last_turn.save(app, name);
+                }
+                self.send(event);
+            }
             Msg::Ask { call, answer } => {
                 if let Some(turn) = &mut self.turn {
                     turn.asked.insert(call.id.clone(), (call.tool.clone(), answer));

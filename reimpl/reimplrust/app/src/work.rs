@@ -86,7 +86,7 @@ impl Setup {
     pub fn new(app: &App, name: &str) -> Result<Setup, String> {
         let (all, settings) = (app.settings()?, app.profile(name)?);
         let p = all.providers.get(&settings.provider).ok_or_else(|| format!("no provider {} in settings.json", settings.provider))?;
-        let llm = Llm { base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
+        let llm = Llm { chatgpt: p.chatgpt.as_ref().map(|_| crate::chatgpt::Plan::new(app, &settings.provider)), base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
         let boards = boards::of(app, &settings);
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let mut sandbox = all.sandbox;
@@ -133,8 +133,8 @@ impl Host for Summarizer<'_, '_> {
     fn complete(&mut self, request: &Request, reader: &mut Reader) -> Result<Value, String> {
         let (worker, s) = (self.worker, &self.worker.s);
         let model = if request.model.is_empty() { &self.setup.settings.model } else { &request.model };
-        let none = request.tools.as_ref().map(|_| obj! {"type" => "none"});
-        let head = sparse(obj! {"model" => model.as_str(), "max_tokens" => request.max_tokens, "system" => request.system.as_deref(), "tools" => request.tools.clone(), "tool_choice" => none});
+        let mut head = self.setup.settings.request_head(model, request.max_tokens, request.system.as_deref(), request.tools.as_ref());
+        if request.tools.is_some() { head["tool_choice"] = obj! {"type" => "none"}; }
         // its prompt as the library prices its blocks, read on their own, and as every request's system prompt and tools
         let mut pricing = Reader::new(s, true);
         let prompt = request.messages.iter().flat_map(|t| &t.content).map(|b| raw_tokens(&pricing.load(b))).sum::<f64>() + self.setup.overhead;
@@ -203,7 +203,8 @@ impl<'a, 'w> Progress<'a, 'w> {
     /// A piece of the reply: of its reasoning (thinking) or its text (generating); a call's pass, as a
     /// memory's request calls none.
     pub fn piece(&mut self, piece: &Piece) {
-        let (stage, more) = match piece {
+        let (stage, more): (&str, &str) = match piece {
+            Piece::Reasoning {} => ("reasoning", ""),
             Piece::Thinking(more) => ("thinking", more),
             Piece::Text(more) => ("generating", more),
             Piece::Calling(_) | Piece::Input(_) => return,
@@ -248,7 +249,7 @@ pub struct Sent { head: Value, turns: Vec<Turn> }
 /// request with images, which the server can't splice (nor a source with them), or one with no pieces. The request is `head`'s
 /// fields and `turns`; its pieces come from turn `from` on.
 fn splice(setup: &Setup, s: &Session, head: &Value, turns: &[Turn], from: usize, copying: Copying, reader: &mut Reader) -> Option<Value> {
-    if !setup.settings.splice || imaged(turns) { return None }
+    if setup.llm.chatgpt.is_some() || !setup.settings.splice || imaged(turns) { return None }
     let (sources, pieces) = pieces(s, turns, from, copying, reader);
     if pieces.is_empty() { return None }
     Some(match setup.llm.splice(head, turns, &sources, &pieces, reader) {
@@ -591,11 +592,11 @@ impl Worker<'_> {
             turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
         }
         if let Some(fold) = costs::fold(s) { self.event(Event::Fold(fold)) }
-        let head = sparse(obj! {"model" => setup.settings.model.as_str(), "max_tokens" => reserve, "system" => setup.system.as_deref(), "tools" => setup.definitions.clone()});
+        let head = setup.settings.request_head(&setup.settings.model, reserve, setup.system.as_deref(), setup.definitions.as_ref());
         // the reply's reasoning as it streams, which stops the reply once it's looping
         let (mut reasoning, mut checked, mut looped) = (String::new(), 0, false);
         let piece = |piece| {
-            if let Piece::Thinking(more) = &piece {
+            if setup.llm.chatgpt.is_none() && let Piece::Thinking(more) = &piece {
                 reasoning.push_str(more);
                 if reasoning.len() >= checked + LOOP_CHECK {
                     checked = reasoning.len();
@@ -625,6 +626,9 @@ impl Worker<'_> {
         // a reply cut short once its text or reasoning began is kept as far as it came, and the turn ends there:
         // Continue goes on from it
         if let Some(why) = reply["cut"].as_str() { return Err(format!("{why}; the reply is kept as far as it came")) }
+        if setup.llm.chatgpt.is_some() && reply["stopReason"] == "max_tokens" {
+            return Err("ChatGPT output reached its limit. Press Continue to resume.".into());
+        }
         if looped { return Ok(Stepped::Looped) }
         let calls = reply["content"].arr().iter().filter(|b| b.kind() == "tool_use");
         let run = |call: &Value| if call["name"] == ask::NAME && setup.settings.questions { self.ask_user(call) } else { self.approve(&setup, call).map_or_else(|why| tools::result(call, Err(why.into())), |()| {

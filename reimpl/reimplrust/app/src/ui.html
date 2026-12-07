@@ -304,6 +304,7 @@ const page = {
   live: null,                             // the turn running, as the page hears it (follow)
   error: null,                            // why what the page last did failed
   broken: null,                           // why the session's files can't be read as they are
+  reconnecting: null,                     // session whose browser stream is reconnecting
   notes: { session: '', about: '' },     // under the session form, and a channel's or board's description: saved, or why not
   picked: null,                           // the provider chosen on the session form, until it starts again
   creating: null,                         // the new-session dialog, while it's open: {workspace chosen, error}
@@ -403,6 +404,7 @@ const PHASES = {
   waiting: () => 'Waiting for the model…', streaming: () => '', asking: () => [...(page.live?.asked.values() ?? [])].some((c) => QUESTIONS.includes(c.tool)) ? 'Waiting for your answers…' : 'Waiting for you to allow or deny the call…', denied: () => 'Denied.',
   running: ({ running }) => running?.tool === 'message' ? `Messaging ${state?.settings?.companion ?? state?.settings?.accompanies ?? 'its partner'}…` : `Running ${running?.tool ?? 'the call'}…`,
   retrying: ({ retry: { n, of, why } }) => `${why.length > 160 ? why.slice(0, 160) + '…' : why}: trying again (${n} of ${of})…`,
+  reasoning: () => 'Reasoning…',
   forming: ({ memory }) => memory ? remembering(memory) : 'Forming memories…', stopping: () => 'Stopping…', ended: () => '',
 };
 // a memory forming (Memory in work.rs): which of those due it is, what it holds, and where its request
@@ -412,12 +414,15 @@ function remembering(m) {
   const which = m.of > 1 ? `memory ${m.k} of ${m.of}` : 'a memory';
   const what = m.level === 1 ? `L1, messages ${m.first}–${m.last}` : `L${m.level} of ${m.merges} memories, messages ${m.first}–${m.last}`;
   const size = m.stage === 'prefill' ? m.prompt : m.tokens;
-  return `Forming ${which} (${what}): ${m.stage} · ~${size < 10000 ? Math.round(size).toLocaleString() : tokens(size)} tokens · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const amount = m.stage === 'reasoning' ? '' : ` · ~${size < 10000 ? Math.round(size).toLocaleString() : tokens(size)} tokens`;
+  return `Forming ${which} (${what}): ${m.stage}${amount} · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 function status() {
+  if (current() && page.reconnecting === current()) return ['Connection to the harness lost. Reconnecting…', true];
   if (page.error || page.broken) return [page.error || page.broken, true];
   if (!current()) return ['', false];
   if (page.live) return [PHASES[page.live.phase](page.live), false];
+  if (state?.turn_error) return [state.turn_error, true];
   if (state?.problem) return [state.problem, true];
   return state?.refused ? ['The summarizer refused; memory formation is stopped until surgery.', true] : ['', false];
 }
@@ -437,7 +442,7 @@ const App = () => {
         <button id="new-session" class="new" onClick=${creating}>New session</button>
         <button id="open-settings" class="icon" title="Settings: providers, presets and transcription" aria-label="Settings" onClick=${() => opening()}>${ICONS.gear()}</button>
       </div>
-      ${page.providers.length > 0 && !page.providers.some(ready) && html`<small class="nokey">Add a provider's API key in Settings to chat.</small>`}
+      ${page.providers.length > 0 && !page.providers.some(ready) && html`<small class="nokey">Connect a provider in Settings to chat.</small>`}
       <h2>Sessions</h2>
       <${Sessions} />
       <h2 class="with-button">Channels <button id="new-channel" class="add" title="New channel" aria-label="New channel" onClick=${makeChannel}>+</button></h2>
@@ -698,19 +703,284 @@ const enters = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault
 // page as \-: htm takes the template's text with its escapes applied, and a browser reads a pattern
 // as a v-mode regular expression, where - in brackets must be escaped or the whole pattern is ignored.
 const OTHER = '…';
+// Parse share HTML in a detached template. Scripts, frames and linked resources stay inert.
+function shareData(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const doc = template.content;
+  const scripts = Array.from(doc.querySelectorAll('script:not([src])'))
+    .filter(s => s.id === '__NEXT_DATA__' || s.textContent.includes('streamController.enqueue(') ||
+      (s.type === 'application/json' && /linear_conversation|"mapping"/.test(s.textContent)))
+    .map(s => s.outerHTML).join('\n');
+  // A signed-in saved page can contain sidebar bootstrap data unrelated to this chat.
+  const keys = scripts.replaceAll('\\"', '"');
+  const conversationScripts = /"(linear_conversation|mapping)"/.test(keys) && keys.includes('"author"') && keys.includes('"message"') ? scripts : '';
+  return {scripts: conversationScripts, transcript: {linear_conversation: shareMessages(doc)}};
+}
+
+function shareMessages(doc) {
+  const modern = '[data-user-message-bubble], [data-final-response]';
+  const selector = doc.matches?.(modern) || doc.querySelector(modern) ? modern : '[data-message-author-role]';
+  const messages = doc.matches?.(selector) ? [doc] : doc.querySelectorAll(selector);
+  const linear_conversation = [];
+  for (const m of messages) {
+    const role = m.getAttribute('data-message-author-role') ?? (m.hasAttribute('data-user-message-bubble') ? 'user' : 'assistant');
+    if (!['user', 'assistant'].includes(role) || m.closest('[hidden], [aria-hidden="true"]')) continue;
+    const body = role === 'assistant' ? m.querySelector('[data-response-body], .markdown') : m.querySelector('.whitespace-pre-wrap');
+    const text = shareText(body ?? m).trim();
+    const owner = m.closest('[data-turn-key], [data-message-id]');
+    const id = m.getAttribute('data-message-id') || m.getAttribute('data-chatgpt-search-message-ids') || owner?.getAttribute('data-turn-key') || owner?.getAttribute('data-message-id');
+    if (text) linear_conversation.push({id: id ? role + '/' + id : null, message: {author: {role}, content: {content_type: 'text', parts: [text]}}});
+  }
+  return linear_conversation;
+}
+
+function shareText(node) {
+  if (node.nodeType === 3) return node.nodeValue;
+  if (node.nodeType !== 1 || node.matches('script,style,button,svg,iframe,template,[hidden],[aria-hidden="true"],[data-markdown-copy="exclude"]')) return '';
+  if (node.matches('.katex-display, .katex, math')) {
+    const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+    if (tex) return node.matches('.katex-display, [display="block"]') ? '\n\n\\[' + tex + '\\]\n\n' : '\\(' + tex + '\\)';
+  }
+  if (node.localName === 'pre') {
+    const code = node.querySelector('code')?.textContent ?? node.textContent;
+    let tickCount = 3;
+    for (const m of code.matchAll(/`+/g)) tickCount = Math.max(tickCount, m[0].length + 1);
+    const ticks = '`'.repeat(tickCount);
+    return '\n\n' + ticks + '\n' + code + '\n' + ticks + '\n\n';
+  }
+  const text = Array.from(node.childNodes, shareText).join('');
+  switch (node.localName) {
+    case 'br': return '\n';
+    case 'p': case 'blockquote': return '\n\n' + text.trim() + '\n\n';
+    case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+      return '\n\n' + '#'.repeat(Number(node.localName[1])) + ' ' + text.trim() + '\n\n';
+    case 'li': return '\n' + (node.parentElement?.localName === 'ol' ? '1. ' : '- ') + text.trim() + '\n';
+    case 'th': case 'td': return text.trim() + ' | ';
+    case 'tr': return '\n| ' + text.trim() + '\n';
+    case 'strong': return '**' + text + '**';
+    case 'em': return '*' + text + '*';
+    case 'code': return '`' + text + '`';
+    default: return text;
+  }
+}
+
+// Virtualized rows can mount out of DOM order and hydrate their question and answer
+// separately. Track the row even when it contains only a placeholder.
+function captureWindow(doc) {
+  const rows = Array.from(doc.querySelectorAll('[data-turn-key]'));
+  if (!rows.length) {
+    return shareMessages(doc).map(m => ({key: m.id, messages: [m]}));
+  }
+  const placed = rows.map(row => ({row, box: row.getBoundingClientRect()}));
+  const measured = placed.filter(r => r.box.height > 0).sort((a, b) => a.box.top - b.box.top);
+  return (measured.length ? measured : placed).map(({row}) => {
+    const key = row.getAttribute('data-turn-key');
+    const messages = shareMessages(row);
+    // The user bubble and final answer belong to the same stable turn. The
+    // search-message IDs on the answer can change as its parts load.
+    for (const m of messages) m.id = m.message.author.role + '/' + key;
+    return {key, messages};
+  });
+}
+
+// Each snapshot establishes relative order only among its mounted rows. A later
+// snapshot can fill an interior gap. Export once the observations imply one order.
+function captureHistory() {
+  const after = new Map(), turns = new Map();
+  function ordered(unique) {
+    const incoming = new Map(Array.from(after.keys(), k => [k, 0]));
+    for (const edges of after.values()) for (const k of edges) incoming.set(k, incoming.get(k) + 1);
+    const ready = [...incoming.keys()].filter(k => !incoming.get(k)), order = [];
+    while (ready.length) {
+      if (unique && ready.length > 1) return null;
+      const k = ready.pop();
+      order.push(k);
+      for (const next of after.get(k)) {
+        incoming.set(next, incoming.get(next) - 1);
+        if (!incoming.get(next)) ready.push(next);
+      }
+    }
+    return order.length === after.size ? order : null;
+  }
+  function observe(batch) {
+    if (!batch.length) return false;
+    if (batch.some(r => !r.key)) throw new Error('This view has no stable message IDs. Use a conversation JSON export.');
+    const keys = batch.map(r => r.key);
+    if (new Set(keys).size !== keys.length) return false;  // two copies mounted during a repaint
+    const newKeys = keys.filter(k => !after.has(k)), edges = [];
+    for (const k of newKeys) after.set(k, new Set());
+    for (let i = 1; i < keys.length; i++) {
+      const left = after.get(keys[i - 1]), right = keys[i];
+      if (!left.has(right)) { left.add(right); edges.push([left, right]); }
+    }
+    if (!ordered(false)) {
+      for (const [left, right] of edges) left.delete(right);
+      for (const k of newKeys) after.delete(k);
+      return false;
+    }
+    for (const {key, messages} of batch) {
+      if (new Set(messages.map(m => m.id)).size !== messages.length) throw new Error('Multiple messages share a turn and role. Use a conversation JSON export.');
+      const row = turns.get(key) ?? new Map();
+      for (const m of messages) {
+        const prior = row.get(m.id);
+        if (!prior || !prior.message.content.parts[0].startsWith(m.message.content.parts[0])) row.set(m.id, m);
+      }
+      turns.set(key, row);
+    }
+    return true;
+  }
+  return {
+    observe,
+    count: () => [...turns.values()].reduce((n, row) => n + row.size, 0),
+    messages: () => ordered(true)?.flatMap(k => [...turns.get(k).values()].sort((a,b) =>
+      Number(a.message.author.role === 'assistant') - Number(b.message.author.role === 'assistant'))),
+  };
+}
+
+// Runs only when the user activates the bookmark on the live ChatGPT page.
+async function captureChat() {
+  if (location.hostname !== 'chatgpt.com' || !/^\/(share|c)\//.test(location.pathname)) {
+    alert('Open the ChatGPT conversation, then use this bookmark there.'); return;
+  }
+  const path = location.pathname;
+  const scope = () => document.querySelector('[data-chatgpt-conversation-selection-target]') ?? document;
+  const first = scope().querySelector('[data-user-message-bubble], [data-final-response], [data-message-author-role]');
+  if (!first) { alert('Wait for the chat messages to appear and try again.'); return; }
+  if (document.querySelector('#connectome-capture')) return;
+  let scroller = first.parentElement;
+  while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 2 &&
+    /auto|scroll|overlay|hidden/.test(getComputedStyle(scroller).overflowY) &&
+    scroller.scrollHeight > window.innerHeight)) scroller = scroller.parentElement;
+  scroller ??= document.scrollingElement;
+  const note = document.createElement('button');
+  note.id = 'connectome-capture';
+  note.style.cssText = 'position:fixed;right:16px;top:16px;z-index:2147483647;padding:10px;color:#fff;background:#242424';
+  note.textContent = 'Reading chat… Click to cancel';
+  document.body.append(note);
+  let canceled = false;
+  note.onclick = () => { canceled = true; };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const move = top => scroller.scrollTo({top, behavior:'instant'});
+  const original = scroller.scrollTop;
+  const history = captureHistory();
+  function collect() {
+    if (canceled || path !== location.pathname) throw new Error('Capture stopped.');
+    if (!history.observe(captureWindow(scope()))) return false;
+    note.textContent = history.count() + ' messages read · Click to cancel';
+    return true;
+  }
+  try {
+    for (let stable = 0; stable < 2;) {
+      if (canceled || path !== location.pathname) throw new Error('Capture stopped.');
+      const height = scroller.scrollHeight;
+      move(height);
+      await wait(650);
+      stable = scroller.scrollHeight === height ? stable + 1 : 0;
+    }
+    let atEdge = 0;
+    while (atEdge < 4) {
+      const count = history.count();
+      let collected = false;
+      for (let attempt = 0; attempt < 6 && !collected; attempt++) {
+        collected = collect();
+        if (!collected) await wait(350);
+      }
+      if (!collected) throw new Error('Could not join adjacent message windows. Try a conversation JSON export.');
+      const before = scroller.scrollTop, height = scroller.scrollHeight;
+      move(before - Math.max(100, scroller.clientHeight * 0.75));
+      await wait(atEdge || scroller.scrollTop === before ? 900 : 250);
+      const stayed = Math.abs(scroller.scrollTop - before) < 1 && scroller.scrollHeight === height && history.count() === count;
+      if (stayed && Math.min(Math.abs(before), Math.abs(before + height - scroller.clientHeight)) > 2) {
+        throw new Error('Scrolling stalled before reaching the beginning. Try a conversation JSON export.');
+      }
+      atEdge = stayed ? atEdge + 1 : 0;
+    }
+    if (!collect()) throw new Error('The final messages could not be read.');
+    let messages = history.messages();
+    if (!messages) {
+      // Revisit windows from the beginning at smaller intervals to bridge gaps.
+      let still = 0;
+      while (!messages && still < 4) {
+        const before = scroller.scrollTop, height = scroller.scrollHeight;
+        move(before + Math.max(50, scroller.clientHeight / 3));
+        await wait(400);
+        if (collect()) messages = history.messages();
+        still = scroller.scrollTop === before && height === scroller.scrollHeight ? still + 1 : 0;
+      }
+    }
+    if (!messages?.length) throw new Error('The observed turns could not be placed in a single order. Use a conversation JSON export.');
+    const replies = messages.filter(m => m.message.author.role === 'assistant').length;
+    if (!confirm('Captured ' + replies + ' assistant replies across ' + messages.length + ' messages. Save this conversation JSON?')) return;
+    const data = {title: document.title, linear_conversation: messages};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}));
+    const a = document.createElement('a'); a.href = url; a.download = 'ChatGPT-conversation.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) { if (!canceled) alert(e.message); }
+  finally { note.remove(); if (path === location.pathname) move(original); }
+}
+
+function captureBookmark() {
+  return 'javascript:' + encodeURIComponent('void (async()=>{' + [shareText, shareMessages, captureWindow, captureHistory].map(fn => fn.toString()).join('\n') + '\nawait (' + captureChat.toString() + ')()})()');
+}
+
+function exportChats(raw) {
+  const data = JSON.parse(raw);
+  return (Array.isArray(data) ? data : [data]).filter(c => c && (c.mapping || Array.isArray(c.linear_conversation)));
+}
+
 function NewSession() {
   const made = page.creating, workspaces = [...new Set(page.sessions.map((s) => s.workspace).filter(Boolean))].sort();
   const create = async (e) => {
     e.preventDefault();
-    const { name, preset, workspace, path } = e.target.elements;
+    if (made.busy) return;
+    const { name, preset, workspace, path, share, savedPage } = e.target.elements;
+    const sessionName = name.value.trim();
+    made.busy = true;
+    made.error = '';
+    draw();
     try {
-      await api('/api/sessions', { name: name.value.trim(), preset: preset.value, workspace: (workspace.value === OTHER ? path.value.trim() : workspace.value) || null });
+      const body = { name: sessionName, preset: preset.value, workspace: (workspace.value === OTHER ? path.value.trim() : workspace.value) || null };
+      if (made.importing && !made.review) {
+        let data;
+        if (share) data = shareData(await api('/api/chatgpt/share-page', {link: share.value.trim()}));
+        else if (made.importing === 'json') {
+          const conversation = made.chats?.[Number(e.target.elements.conversation.value)];
+          if (!conversation) throw new Error('Select a conversation from the JSON export.');
+          data = {conversation};
+        } else {
+          const file = savedPage.files[0];
+          if (file.size > 32 * 1024 * 1024) throw new Error('The saved HTML file exceeds 32 MiB.');
+          data = shareData(await file.text());
+        }
+        made.review = {counts: await api('/api/chatgpt/preview-import', data), data};
+        made.busy = false;
+        draw();
+        return;
+      }
+      if (made.review) body.import_page = {...made.review.data, accept_visible: made.review.counts.visible_only};
+      await api('/api/sessions', body);
+      if (page.creating !== made) { listSessions(); return; }
       page.creating = null;
-      location.hash = name.value.trim();
+      location.hash = sessionName;
     } catch (err) {
       made.error = err.message;
+      made.busy = false;
       draw();
     }
+  };
+  const resetSource = () => { made.review = null; made.error = ''; draw(); };
+  const loadExport = async (e) => {
+    made.chats = [];
+    made.busy = true;
+    resetSource();
+    try {
+      const file = e.target.files[0];
+      if (!file) return;
+      made.chats = exportChats(await file.text());
+      if (!made.chats.length) throw new Error('Choose a ChatGPT conversation JSON file from the unzipped export.');
+    } catch (err) { made.error = err.message; }
+    finally { made.busy = false; draw(); }
   };
   const choose = (e) => {
     made.workspace = e.target.value;
@@ -721,6 +991,23 @@ function NewSession() {
       <h2>New session</h2>
       <label>Name <input id="newname" name="name" required pattern="[A-Za-z0-9_\\-]+" title="Letters, digits, - and _" placeholder="letters, digits, - and _" /></label>
       <label title="Its settings start as a copy of the preset's; Settings edits the presets">Preset <select id="newpreset" name="preset">${Object.keys(page.presets).map((p) => html`<option selected=${p === 'default'}>${p}</option>`)}</select></label>
+      <label>Import from <select name="importSource" disabled=${made.busy} onChange=${(e) => { made.importing = e.target.value; made.chats = []; resetSource(); }}>
+        <option value="">Blank conversation</option><option value="chatgpt">ChatGPT share link</option><option value="file">Saved ChatGPT page</option><option value="json">ChatGPT conversation JSON</option>
+      </select></label>
+      ${made.importing === 'chatgpt' && html`<label>Share link <input name="share" type="url" onInput=${resetSource} disabled=${made.busy} required placeholder="https://chatgpt.com/share/…" /></label>`}
+      ${made.importing === 'file' && html`<label>Saved page <input type="file" name="savedPage" onChange=${resetSource} disabled=${made.busy} accept=".html,.htm,text/html" required /></label>
+        <small>Open the conversation in your browser and save the page as HTML. Select the HTML file here.</small>`}
+      ${made.importing === 'json' && html`<label>Conversation JSON <input type="file" accept=".json,application/json" required disabled=${made.busy} onChange=${loadExport} /></label>
+        <small>Select a conversation file from your unzipped ChatGPT data export, or a raw single-conversation JSON export.</small>
+        ${made.chats?.length > 0 && html`<label>Conversation <select name="conversation" onChange=${resetSource} disabled=${made.busy}>
+          ${made.chats.map((c,i) => html`<option value=${i}>${c.title || c.conversation_id || c.id || 'Untitled conversation'}</option>`)}
+        </select></label>`}`}
+      ${made.importing && html`<details><summary>Capture a long chat from its open tab</summary>
+        <p>Drag <a href=${captureBookmark()} draggable="true" onClick=${e => e.preventDefault()}>Capture ChatGPT conversation</a> to your bookmarks bar.
+        Open the chat on chatgpt.com, activate the bookmark, and keep the tab open while it scrolls.
+        Check the reply count, save the JSON, then choose ChatGPT conversation JSON above.</p></details>`}
+      ${made.review && html`<p>${made.review.counts.questions} user messages · ${made.review.counts.replies} assistant replies</p>
+        ${made.review.counts.visible_only && html`<small class="warn">This page contains only the messages rendered when it was saved or fetched. If earlier replies are missing, use a conversation JSON export.</small>`}`}
       <label>Workspace, where its tools run <select id="newspace" name="workspace" onChange=${choose}>
         ${workspaces.map((w) => html`<option value=${w} selected=${w === made.workspace}>${w}</option>`)}
         <option value="" selected=${made.workspace === ''}>No workspace</option>
@@ -732,7 +1019,7 @@ function NewSession() {
       <small class="warn">${made.error}</small>
       <div class="buttons">
         <button type="button" onClick=${(e) => e.target.closest('dialog').close()}>Cancel</button>
-        <button class="primary">Create</button>
+        <button class="primary" disabled=${made.busy || (made.importing === 'json' && !made.chats?.length)}>${made.busy ? 'Working…' : made.importing && !made.review ? 'Review import' : made.review?.counts.visible_only ? 'Import visible messages' : 'Create'}</button>
       </div>
     </form>
   </dialog>`;
@@ -801,7 +1088,7 @@ function creating() {
 }
 
 // whether sessions can chat on a provider: it has a key, or it's Claude Code (a command), which logs in itself
-const ready = (p) => p.key || p.command;
+const ready = (p) => p.key || p.command || p.chatgpt?.connected;
 
 // the settings, in a dialog in the middle of the page (page.settings), on three tabs: the providers, a
 // card per provider sessions choose from, then one that adds a provider; the presets (Presets); and the
@@ -812,11 +1099,58 @@ function Settings() {
   return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
     <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}</div>
     ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : html`
-      <small>${keyless ? 'Add a provider\'s API key to chat. DeepSeek: https://api.deepseek.com/anthropic, OpenRouter: https://openrouter.ai/api/v1' : 'A session runs on a provider\'s API, or in Claude Code, on one of the models it lists.'}</small>
-      ${page.providers.map((p) => html`<${Provider} key=${p.name} p=${p} />`)}
+      ${keyless && html`<small>Connect a ChatGPT account or add an API provider.</small>`}
+      ${page.providers.map((p) => p.chatgpt ? html`<${ChatGPT} key=${p.name} p=${p} />` : html`<${Provider} key=${p.name} p=${p} />`)}
+      <${ChatGPT} />
       <${Provider} key=${'new-' + open.made} />`}
     <div class="buttons"><button type="button" onClick=${(e) => e.target.closest('dialog').close()}>Close</button></div>
   </dialog>`;
+}
+
+// Sign-in completes on the Connectome host's loopback interface. Open the tab
+// from the click so a browser can retain its user gesture across the POST.
+function ChatGPT({ p }) {
+  const card = p?.name ?? '', open = page.settings, action = open.chatAction;
+  const run = async (kind) => {
+    if (open.chatAction) return;
+    const popup = kind === 'start' ? window.open('about:blank', '_blank') : null;
+    if (popup) popup.opener = null;
+    const busy = open.chatAction = { card, url: '' };
+    open.chatNotes[card] = '';
+    draw();
+    try {
+      let result = await api('/api/chatgpt/' + kind, p ? { provider: p.name } : {});
+      if (kind === 'start') {
+        busy.url = result.url;
+        if (popup) popup.location.replace(result.url);
+        const ticket = result.ticket;
+        draw();
+        do {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          result = await api('/api/chatgpt/status', { ticket });
+        } while (result.pending);
+      }
+      open.chatNotes[card] = result.message;
+    } catch (err) {
+      if (popup && !busy.url) popup.close();
+      open.chatNotes[card] = err.message;
+    } finally {
+      open.chatAction = null;
+      try { await loadSettings(); } catch (err) { open.chatNotes[card] ||= err.message; }
+      draw();
+    }
+  };
+  return html`<section class="card settings">
+    <h3>${p?.name ?? (page.providers.some(p => p.chatgpt) ? 'Add a ChatGPT account' : 'ChatGPT account')}</h3>
+    <small>${p?.chatgpt.connected ? 'Replies and memories use your ChatGPT plan.' : 'Authorize Connectome to use your ChatGPT plan for replies and memories.'}</small>
+    <div class="buttons">
+      <button type="button" disabled=${!!action} onClick=${() => run('start')}>Continue with ChatGPT</button>
+      ${p?.chatgpt.connected && html`<button type="button" disabled=${!!action} onClick=${() => run('models')}>Refresh models</button>`}
+      ${p?.chatgpt.signed_in && html`<button type="button" disabled=${!!action} onClick=${() => run('disconnect')}>Sign out</button>`}
+    </div>
+    ${action?.card === card && (action.url ? html`<small>Finish sign-in on the computer running Connectome. <a href=${action.url} target="_blank" rel="noreferrer">Open sign-in</a></small>` : html`<small>Connecting…</small>`)}
+    <small role="status">${open.chatNotes[card]}</small>
+  </section>`;
 }
 
 // the presets (Settings::preset in settings.rs), what a new session can start with: the one chosen's
@@ -913,6 +1247,15 @@ function Provider({ p }) {
   </form>`;
 }
 
+// The ChatGPT model catalog can narrow the set of efforts accepted by the Responses API.
+function reasoningEfforts(provider, model) {
+  if (!provider || provider.command) return [];
+  if (!provider.chatgpt) return ['low', 'medium', 'high', 'xhigh', 'max'];
+  const api = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const advertised = provider.chatgpt.efforts?.[model];
+  return advertised ? api.filter(e => advertised.includes(e)) : api;
+}
+
 // the session's main settings, as its file has them, each saved as it changes (tune), into the session
 // the form is for: a choice at once, typing once it pauses or leaves its field. A form's fields start
 // from what the page shows and are the user's from then on (default values: Preact sets `value` again
@@ -922,17 +1265,25 @@ function Provider({ p }) {
 // given when it's made; its provider chosen is kept with the settings dialog's (page.settings.picked).
 function SessionForm({ preset }) {
   const s = (preset ? page.presets[preset] : state?.settings) ?? {}, keeps = preset ? page.settings : page, provider = keeps.picked ?? s.provider;
-  const listed = page.providers.find((p) => p.name === provider)?.models ?? [];
+  const pickedProvider = page.providers.find((p) => p.name === provider);
+  const listed = pickedProvider?.models ?? [];
   const inClaude = !!page.providers.find((p) => p.name === provider)?.command;   // a Claude Code session's sandbox holds all of Claude Code
   const models = provider === s.provider && s.model && !listed.includes(s.model) ? [s.model, ...listed] : listed;
+  const efforts = reasoningEfforts(pickedProvider, provider === s.provider ? s.model : models[0]);
   const pick = (e) => {
     keeps.picked = e.target.value;
     draw();
   };
   return html`<form id=${preset ? 'preset' : 'session'} class="settings" data-session=${preset ? null : current()} data-preset=${preset} onInput=${typing} onChange=${(e) => tune(e.target)} onSubmit=${(e) => e.preventDefault()}>
     <label>Provider <select name="provider" id=${preset ? null : 'sprovider'} onChange=${pick}>${page.providers.map((p) => html`<option selected=${p.name === s.provider}>${p.name}</option>`)}</select></label>
-    <label>Model ${models.length ? html`<select name="model" key=${provider}>${models.map((m) => html`<option selected=${m === s.model}>${m}</option>`)}</select>`
+    <label>Model ${models.length ? html`<select name="model" key=${provider}>${models.map((m) => html`<option value=${m} selected=${m === s.model}>${pickedProvider?.chatgpt?.labels[m] ?? m}</option>`)}</select>`
       : html`<input name="model" defaultValue=${s.model ?? ''} placeholder="its name, as the provider has it" />`}</label>
+    ${pickedProvider && !inClaude && html`<label>Reasoning effort <select name="reasoning_effort">
+      <option value="" selected=${!s.reasoning_effort}>Provider default</option>
+      ${s.reasoning_effort && !efforts.includes(s.reasoning_effort) && html`<option value=${s.reasoning_effort} selected disabled>${s.reasoning_effort} (saved)</option>`}
+      ${efforts.map(e => html`<option value=${e} selected=${e === s.reasoning_effort}>${e}</option>`)}
+    </select></label>`}
+    ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
     <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Claude Code' : 'bash'} in the sandbox</label>
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
@@ -1101,6 +1452,7 @@ class Message extends Component {
         case 'text': return heard ? html`<${Heard} text=${b.text} from=${m.participant} />`
           : m.participant === 'assistant' ? html`<div class="bubble md" data-kind="text" dangerouslySetInnerHTML=${{ __html: markdown(b.text) }} />` : html`<div class="bubble" data-kind="text">${b.text}</div>`;
         case 'thinking': return html`<${Thinking} text=${b.thinking} />`;
+        case 'hidden_reasoning': return m.content[j - 1]?.type === b.type ? null : html`<small>Hidden reasoning</small>`;
         case 'tool_use': return html`<${Card} call=${b} result=${results[calls.indexOf(b)]} asking=${asked[calls.indexOf(b)]} running=${running[calls.indexOf(b)]} />`;
         case 'tool_result': return joined[j] ? null : html`<${Card} result=${b} />`;   // its call isn't on the page
         default: return html`<div class="bubble" data-kind=${b.type}>${note(b)}</div>`;
@@ -1564,7 +1916,7 @@ function fold(workspace, folded) {
 
 // the settings dialog opened on its providers (or `tab`), the settings as settings.json has them now
 function opening(tab = 'providers') {
-  page.settings = { tab, notes: {}, made: 0, preset: null, picked: null, note: '' };
+  page.settings = { tab, notes: {}, chatNotes: {}, chatAction: null, made: 0, preset: null, picked: null, note: '' };
   draw();
   loadSettings();
 }
@@ -1629,6 +1981,10 @@ async function tune(el) {
     return draw();
   }
   const change = el.name === 'provider' ? { provider: value, model: form.elements.model?.value || null } : path.reduceRight((v, k) => ({ [k]: v }), value);
+  if ((el.name === 'provider' || el.name === 'model') && before?.reasoning_effort) {
+    const provider = page.providers.find(p => p.name === (change.provider ?? before.provider));
+    if (!reasoningEfforts(provider, change.model).includes(before.reasoning_effort)) change.reasoning_effort = null;
+  }
   note('Saving…');
   draw();
   if (preset) return changePreset({ name: preset, set: change });
@@ -1999,6 +2355,7 @@ async function follow(name, signal) {
     // ones it loaded that come just before them (a page that follows again keeps its place); opening the
     // session takes the log to its end
     state: (s) => {
+      page.reconnecting = null;
       [state, page.broken] = [s, null];
       if (caught) {
         const next = caught[0]?.id ?? 0, kept = page.messages.filter((m) => m.id < next);
@@ -2026,9 +2383,10 @@ async function follow(name, signal) {
     // the log has grown: the reply to come starts below it
     logged: (n) => { Object.assign(page.live, { phase: 'waiting', reply: { key: n, fold: null, parts: [] }, results: [] }); },
     fold: (fold) => { page.live.reply.fold = fold; },
+    reasoning: () => { page.live.phase = 'reasoning'; },
     thinking: piece(() => part('thinking')),
     text: piece(() => part('text')),
-    calling: (name) => { page.live.reply.parts.push({ kind: 'calling', name, source: '' }); },
+    calling: (name) => { page.live.phase = 'streaming'; page.live.reply.parts.push({ kind: 'calling', name, source: '' }); },
     input: piece(() => page.live.reply.parts.at(-1)),
     approve: (call) => {
       page.live.asked.set(call.id, call);
@@ -2071,6 +2429,9 @@ async function follow(name, signal) {
   } catch (err) {
     if (err.name === 'AbortError') return;
   }
+  if (signal.aborted) return;
+  page.reconnecting = name;
+  redraw();
   setTimeout(() => stream?.signal === signal && subscribe(), 2000);
 }
 

@@ -10,6 +10,7 @@ use std::{collections::{BTreeMap, BTreeSet}, io::Write, path::{Path, PathBuf}};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub chatgpt_host: Option<String>,
     pub providers: BTreeMap<String, Provider>,
     // what a new session can start with, by name: a copy of the one chosen, its workspace the page's;
     // the one named default, which stays, when none is
@@ -27,15 +28,15 @@ impl Settings {
     pub fn first() -> Settings {
         let (defaults, base) = (SessionSettings::default(), "https://api.anthropic.com".into());
         let config = Config { summary_participant: "assistant".into(), head_window_tokens: 10000.0, recent_window_tokens: 20000.0, target_chunk_tokens: 15000.0, min_merge_memories: 3, compression_max_tokens: Some(20000.0), ..Config::default() };
-        let providers = BTreeMap::from([("default".into(), Provider { base, key: String::new(), models: vec![defaults.model.clone()], command: None })]);
+        let providers = BTreeMap::from([("default".into(), Provider { base, key: String::new(), models: vec![defaults.model.clone()], command: None, chatgpt: None })]);
         let preset = SessionSettings { window: 210000.0, reserve: 30000.0, fold_above: 85000.0, fold_to: 65000.0, config, ..defaults };
-        Settings { providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None, transcription: Transcription::default() }
+        Settings { chatgpt_host: None, providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None, transcription: Transcription::default() }
     }
 
     /// The settings as the page sees them: the providers, never a key, only whether there is one; the
     /// presets; and the transcription, again only whether it has a key.
     pub fn shown(&self) -> Value {
-        let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "models" => p.models.clone(), "command" => p.command.clone()}));
+        let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "chatgpt" => p.chatgpt.as_ref().map(|a| a.shown()), "models" => p.models.clone(), "command" => p.command.clone()}));
         let transcription = obj! {"key" => !self.transcription.key.is_empty()};
         obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription}
     }
@@ -53,6 +54,9 @@ impl Settings {
     pub fn provide(&mut self, v: &Value) -> Result<(), String> {
         let given = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let name = given("name").ok_or("a provider's name")?;
+        if self.providers.get(&name).is_some_and(|p| p.chatgpt.is_some()) {
+            return Err("Manage this provider through its ChatGPT account card.".into());
+        }
         if v["delete"] == true {
             if let Some((preset, _)) = self.presets.iter().find(|(_, preset)| preset.provider == name) {
                 return Err(format!("the preset {preset} is on {name}: put it on another provider first"));
@@ -92,6 +96,7 @@ impl Settings {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Provider {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub chatgpt: Option<crate::chatgpt::Account>,
     pub base: String, // e.g. https://api.anthropic.com
     pub key: String,
     #[serde(default)] pub models: Vec<String>, // what the page offers a session on it
@@ -129,6 +134,7 @@ pub struct Sandbox {
 pub struct SessionSettings {
     #[default("default")] pub provider: String,
     #[default("claude-sonnet-5-5")] pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub reasoning_effort: Option<String>,
     pub workspace: Option<PathBuf>,
     #[default(cfg!(target_os = "linux"))] pub sandbox: bool, // where bubblewrap runs
     // whether the model can ask the user questions: ask_user (tools/ask.rs), or Claude Code's AskUserQuestion
@@ -265,6 +271,15 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
 
 /// A settings file as `f` changes it, written if `f` succeeds. The hub changes every settings file
 /// (once whoever made a session wrote its first).
+pub fn change_global(path: &Path, f: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<Settings, String> {
+    // The token endpoint rotates refresh tokens. Serialize its read/exchange/write with
+    // every other writer of this settings file, including other server processes.
+    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .open(path.with_extension("lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    change(path, f)
+}
+
 pub fn change<T: Serialize + DeserializeOwned>(path: &Path, f: impl FnOnce(&mut T) -> Result<(), String>) -> Result<T, String> {
     let mut settings = read(path)?;
     f(&mut settings)?;

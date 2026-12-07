@@ -9,7 +9,7 @@ pub const DENSE: f64 = 2.3; // also prices all tool JSON
 pub const HIDDEN_THINKING: f64 = 600.0; // signed thinking whose text was removed; bare redacted_thinking
 
 pub fn reasoning(kind: &str) -> bool {
-    kind == "thinking" || kind == "redacted_thinking"
+    matches!(kind, "thinking" | "redacted_thinking" | "openai_reasoning")
 }
 
 pub fn text_only_tokens(b: &Value) -> f64 {
@@ -26,10 +26,11 @@ pub fn raw_tokens(b: &Value) -> f64 {
     let stamped = b["tokenEstimate"].as_f64();
     let thinking = &b["thinking"];
     match b.kind() {
-        "thinking" | "redacted_thinking" if stamped.is_some() => stamped.unwrap(),
+        "thinking" | "redacted_thinking" | "openai_reasoning" if stamped.is_some() => stamped.unwrap(),
         "thinking" if b["signature"].as_str().is_some_and(|s| !s.is_empty()) && thinking.as_str().is_none_or(str::is_empty) => HIDDEN_THINKING,
         "thinking" => density_tokens(thinking.as_str().unwrap_or("")),
         "text" if b.get("text").is_some() => density_tokens(b["text"].as_str().unwrap_or("")),
+        "openai_reasoning" => density_tokens(b["thinking"].as_str().unwrap_or("")).max(HIDDEN_THINKING),
         "redacted_thinking" => match b["data"].as_str() {
             Some(data) if !data.is_empty() => js_round(js_len(data) as f64 / 6.0),
             _ => HIDDEN_THINKING,

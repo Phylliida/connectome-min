@@ -93,6 +93,39 @@ priced as the planner prices them.
 ./target/release/connectome-web        # opens http://127.0.0.1:8080; add a provider's key in its Settings
 ```
 
+### Use your ChatGPT account
+
+Open **Settings → Providers → Continue with ChatGPT**. Complete sign-in on the computer
+running `connectome-web` and approve Connectome's use of your ChatGPT plan. A phone or
+remote browser can use the provider after sign-in. Choose the new account and model in
+the session settings, or under **Settings → Presets** for new sessions. Each connected
+account has its own available models, **Refresh models**, and **Sign out**.
+
+To continue a shared ChatGPT conversation, choose **New session → Import from → ChatGPT share link**,
+paste the public link, and select the preset for the new session. **Review import** shows the message
+and reply counts before creation. A **Saved ChatGPT page** can contain just the turns visible when
+the browser saved it. For a long thread, use **Capture a long chat from its open tab** in the import
+dialog or select **ChatGPT conversation JSON** and choose the conversation from your unzipped ChatGPT
+data export. Only the selected conversation is sent to the harness. The harness imports the displayed
+user and assistant text in order. It skips tools, hidden messages, and attachment data.
+
+**Reasoning effort** in a preset or session applies to replies and memories. **Provider default**
+leaves the effort field out of requests, including those sent to an OpenRouter preset. Select a level
+for an explicit override, or set `"reasoning_effort": "high"` in the preset or session JSON.
+
+Chat and memory requests both use your selected account. Connectome keeps its conversation
+and tools locally and streams compiled turns to the public Responses API. The reply reserve
+still guides context folding. ChatGPT plan requests use a local estimate to stop visible output;
+the service does not provide an exact output cap or live counts of hidden reasoning.
+While the model reasons, the page shows its activity. Completed reasoning items are stored
+encrypted and replayed with the same account and model. If the ChatGPT stream drops, the
+harness retries transient failures up to five times. Each retry carries forward the
+completed reasoning and commentary before the first unfinished item or tool call. Tools
+run once the response completes. If a turn still fails, its error is saved in the session's
+`turn_status.json` and shown when the page reconnects.
+Account registration and renewable credentials are stored server-side in the private
+`ROOT/settings.json` file alongside provider keys. [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source)
+
 Settings are JSON files you can edit by hand, read again at each use, and only you can read them,
 since one holds the keys:
 
@@ -294,7 +327,7 @@ memory it waits for doesn't form (its call failed, the summarizer's reply ran ou
 memory in it, or it failed `config.attempt_limit` times since the log last grew). A request that fails in a way that may pass (no answer, a stream cut off, an HTTP
 408, 409, 425, 429 or 5xx, an error event of overload, rate limit, timeout or the API's own) before
 any of its reply's text or reasoning has come is tried again, up to five times: 500 ms after, then
-500 ms, then 2 s each, and the page says why it's trying again. Once some has come, any failure ends
+500 ms, then 2 s each, and the page says why it's trying again. On the Messages API, once some has come, any failure ends
 the reply there instead: what came joins the log (a call it was writing left out) and the turn ends
 saying why, so a long reply's reasoning is never thrown away; Continue goes on from it. A memory's
 request, which must come whole, is tried again from the start. A failure that would come again (a

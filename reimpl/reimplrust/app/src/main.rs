@@ -17,6 +17,9 @@
 
 mod api;
 mod boards;
+mod chatgpt;
+mod responses;
+mod share;
 mod channels;
 mod claude;
 mod claude_fold;
@@ -44,6 +47,7 @@ pub struct App {
     addr: String,
     https: Option<String>, // where the page is served over HTTPS too (https.rs)
     agent: ureq::Agent,
+    logins: chatgpt::Logins,
     upstream: String,      // where the gateway forwards requests (gateway.rs)
     mcp: Vec<mcp::Server>, // every session's MCP servers
     mcp_config: Option<String>, // their config's JSON, which Claude Code sessions are given (claude.rs)
@@ -64,6 +68,8 @@ impl App {
     fn profile(&self, name: &str) -> Result<SessionSettings, String> { settings::read(&self.profile_path(name)) }
 
     fn draft_path(&self, name: &str) -> PathBuf { self.root.join(name).join("draft.json") }
+
+    fn turn_status_path(&self, name: &str) -> PathBuf { self.root.join(name).join("turn_status.json") }
 
     /// Every session's settings, by name, of those that have them.
     fn profiles(&self) -> Vec<(String, SessionSettings)> {
@@ -96,7 +102,7 @@ fn main() {
         panic!("--upstream {upstream}: not a URL like https://api.anthropic.com");
     }
     let https = flag("--https").then(|| arg("--https", ""));
-    let app: &'static App = Box::leak(Box::new(App { root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, hub: told }));
+    let app: &'static App = Box::leak(Box::new(App { logins: Default::default(), root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, hub: told }));
     if !app.settings_path().exists() {
         settings::write(&app.settings_path(), &Settings::first()).expect("settings.json");
     } else if let Err(e) = settings::upgrade(&app.settings_path()) {

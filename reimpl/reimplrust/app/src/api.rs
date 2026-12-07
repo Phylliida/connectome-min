@@ -101,6 +101,9 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
+        ("POST", ["api", "chatgpt", "share-page"]) => crate::share::fetch_page(&app.agent, body["link"].as_str().unwrap_or("")).map(|html| Some(Value::String(html))),
+        ("POST", ["api", "chatgpt", "preview-import"]) => crate::share::preview(&body).map(Some),
+        ("POST", ["api", "chatgpt", action]) => crate::chatgpt::route(app, action, &body).map(Some),
         ("POST", ["api", "presets"]) => app.ask(|reply| Routed::Preset(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "transcription"]) => app.ask(|reply| Routed::Transcription(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "transcription", "open"]) => transcription::open(app).map(Some),
@@ -267,15 +270,34 @@ fn founded(app: &App, v: &Value) -> Result<Value, String> {
 
 /// A session as the page shows it, its settings, if it's new, the preset `v` names (default if none) with
 /// the workspace `v` gives.
-fn create(app: &App, v: &Value) -> Result<Value, String> {
+pub(super) fn create(app: &App, v: &Value) -> Result<Value, String> {
     let name = v["name"].as_str().filter(|name| named(name)).ok_or("a session's name is letters, digits, - and _")?;
-    if !app.profile_path(name).exists() {
+    let import = match &v["import_from"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.trim()).filter(|s| !s.is_empty()),
+        _ => return Err("Import from must be a ChatGPT share link.".into()),
+    };
+    let page = v.get("import_page").filter(|p| !p.is_null());
+    if import.is_some() && page.is_some() { return Err("Choose either a share link or a saved page.".into()) }
+    let importing = import.is_some() || page.is_some();
+    if importing && app.root.join(name).exists() { return Err(format!("Choose a new name. {name} already exists.")) }
+    if importing || !app.profile_path(name).exists() {
         let all = app.settings()?;
         let preset_name = v["preset"].as_str().unwrap_or("default");
         let preset = all.presets.get(preset_name).ok_or(format!("no preset {preset_name}"))?;
         let first = preset.tuned(&obj! {"workspace" => v["workspace"].clone()}, Formed { chunked: false, merged: false }, &all)?;
-        std::fs::create_dir_all(app.root.join(name)).map_err(|e| format!("{name}: {e}"))?;
-        settings::write(&app.profile_path(name), &first)?;
+        if importing {
+            let messages = match (import, page) {
+                (Some(link), _) => crate::share::fetch(&app.agent, link)?,
+                (_, Some(page)) => crate::share::saved(page)?,
+                _ => unreachable!(),
+            };
+            crate::share::publish(&app.root, name, &first, &messages)?;
+        } else if !app.root.join(name).exists() {
+            if let Err(e) = crate::share::publish(&app.root, name, &first, &[]) && !app.profile_path(name).exists() { return Err(e) }
+        } else if !app.profile_path(name).exists() {
+            settings::write(&app.profile_path(name), &first)?;
+        }
     }
     Ok(state(app, name, &app.session(name)))
 }
@@ -305,6 +327,7 @@ struct State<'a> {
     #[serde(flatten)] last: Option<Compile>,
     refused: bool,
     running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] turn_error: Option<String>,
     queued: Vec<Queued>,
     spent: Option<Spent>,
     prompt: Option<f64>,
@@ -319,13 +342,14 @@ struct State<'a> {
 
 /// A session's State, as JSON.
 fn state(app: &App, name: &str, s: &Session) -> Value {
-    let (setup, (running, queued)) = (Setup::new(app, name), app.ask_session(name, Msg::Status));
+    let (setup, (running, queued, turn_error)) = (Setup::new(app, name), app.ask_session(name, Msg::Status));
     let state = State {
         messages: s.count("messages"),
         layers: (0..).map(|n| s.count(&format!("layer{n}"))).take_while(|&c| c > 0).collect(),
         last: s.last("compiles").and_then(|c| serde_json::from_value(c).ok()),
         refused: s.last("attempts").is_some_and(|a| a["outcome"] == "refusal"),
         running,
+        turn_error,
         queued,
         spent: costs::spent(s),
         prompt: costs::prompted(s),
@@ -400,7 +424,8 @@ impl Shown {
 pub fn brief(mut b: Value) -> Value {
     match b.kind().to_string().as_str() {
         "text" | "tool_use" => b,
-        "thinking" => obj! {"type" => "thinking", "thinking" => b["thinking"].take()},
+        "openai_reasoning" if b["thinking"].as_str().is_none_or(str::is_empty) => obj! {"type" => "hidden_reasoning"},
+        "thinking" | "openai_reasoning" => obj! {"type" => "thinking", "thinking" => b["thinking"].take()},
         "tool_result" => {
             let content = match b["content"].take() {
                 Value::Array(blocks) => blocks.into_iter().map(brief).collect(),

@@ -154,7 +154,21 @@ impl Worker<'_> {
         let mut claude = self.start_claude(command, &args, &[("ANTHROPIC_CUSTOM_HEADERS", headers), ("DISABLE_COMPACT", "1".into())])?;
         // 2) what was said, then what Claude Code says, until its result
         let initialize = obj! {"type" => "control_request", "request_id" => "initialize", "request" => obj! {"subtype" => "initialize"}};
-        let started = claude.send(&initialize).and_then(|()| claude.send(&told_line(message)));
+        let mut first = told_line(message);
+        if !resuming && self.s.count("messages") > 1 && self.s.read("messages", 0)["source"] == crate::share::SOURCE {
+            // Native Claude Code starts with an empty transcript. Give it the imported
+            // history once, before the live user message; subsequent turns use --resume.
+            let mut history = String::from("Conversation imported from ChatGPT (prior messages in order):\n");
+            for m in self.s.span("messages", 0, self.s.count("messages") - 2) {
+                if m["source"] == crate::share::SOURCE {
+                    history.push_str(&serde_json::json!({"role":m["participant"],"text":m["content"][0]["text"]}).to_string());
+                    history.push('\n');
+                }
+            }
+            first["message"]["content"].as_array_mut().expect("message blocks")
+                .insert(0, obj! {"type" => "text", "text" => history});
+        }
+        let started = claude.send(&initialize).and_then(|()| claude.send(&first));
         let mut told = VecDeque::from([Told { message: message.clone(), logged: true, job: None }]);
         self.tell(Msg::Taking); // what the user says from now on comes here, at once
         let mut version = String::new();
