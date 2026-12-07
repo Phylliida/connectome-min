@@ -145,6 +145,8 @@ pub struct SessionSettings {
     // (KV-SPLICE.md), as the Kimi-K3 server can: before a request a fold changed and before each memory request
     // that recalls a memory (work.rs: splice); off, since a server without it fails each such call (harmlessly)
     #[serde(default)] pub splice: bool,
+    // whether the model can read its own logs (its directory, and a fork's parents'), read-only in its sandbox (context.rs: readable)
+    #[serde(default)] pub logs: bool,
     pub allow: BTreeSet<String>,          // the tools that run without asking
     #[default(180000.0)] pub window: f64, // tokens a request may take, the reply's included
     #[default(30000.0)] pub reserve: f64, // tokens for the reply (its reasoning too)

@@ -140,7 +140,9 @@ since one holds the keys:
   copy of another, and deletes them, all but `default`, and changing one changes no session made
   before; `sandbox`, what a sandboxed command sees; `search`, a SearXNG
   server's address (say `http://10.0.0.139:8288`), which gives sessions the `web_search` tool; and
-  `transcription`, Speechmatics' real-time transcription, which the Record button uses: its API `key`
+  `transcription`, Speechmatics' real-time transcription, which the Record button uses (the
+  paperclip below it, Attach, uploads files into the session's `WORKSPACE/uploads`, up to 512 MiB
+  each, a taken name numbered, and writes where each went into the message box): its API `key`
   (the page's Settings sets it, on its Transcription tab), `keys`, where keys that last a minute come
   from (`https://mp.speechmatics.com/v1/jwts?type=rt`), `url`, the WebSocket the page opens with one
   (`wss://global.rt.speechmatics.com/v2`), and `config`, Speechmatics' `transcription_config` as it is
@@ -160,7 +162,9 @@ since one holds the keys:
   unless the file says otherwise; off, it has no tool to: no `ask_user`, and Claude Code is run with
   `--disallowedTools AskUserQuestion`), whether its model takes `images` (off unless the file says
   otherwise; on, it has `read_image`), whether its requests are spliced (`splice`, off unless the
-  file says otherwise; see Splicing below), the tools it always allows (`allow`), its
+  file says otherwise; see Splicing below), whether the model reads its own `logs` (off unless the
+  file says otherwise; on, its directory and a fork's parents' are bound read-only into its sandbox,
+  and its context says where), the tools it always allows (`allow`), its
   `window`, `reserve`, the band its prompt folds in (`fold_above` and `fold_to`, always numbers: past
   `fold_above` tokens the context folds, down to `fold_to` or under it, and it never unfolds, neither
   back up to `fold_to` nor to fill room it has, so `config.unfold_below` goes unused; the band the window gives is what it leaves
@@ -283,7 +287,7 @@ What a session says otherwise stays in its session, so it stops posting when it 
 user sets who's in a channel and who listens. A channel is `ROOT/.channels/NAME/`: `posts.jsonl`,
 each post `{id, from, text, at}` (`from` null for the user's, `at` when, in seconds since 1970), and `channel.json`, its `description`;
 the hub alone writes both. A fork, and a new companion, are in no channel. Sessions can't yet read a channel's history
-beyond what they hear. A Claude Code session posts with the same tool, which this server serves it as
+beyond what they hear, but a session in a channel reads its posts.jsonl, read-only in its sandbox, as its context says. A Claude Code session posts with the same tool, which this server serves it as
 an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the channels it's in.
 
 Boards (`app/src/boards.rs`) are kanban boards kept as files, which sessions work on with the tools

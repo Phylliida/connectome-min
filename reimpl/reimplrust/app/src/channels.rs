@@ -45,6 +45,9 @@ pub struct Posted {
 impl App {
     fn channels_path(&self) -> PathBuf { self.root.join(".channels") }
 
+    /// Channel `name`'s directory: posts.jsonl and channel.json.
+    pub fn channel_path(&self, name: &str) -> PathBuf { self.channels_path().join(name) }
+
     /// A channel's log; it must exist (channel_exists), since opening one makes its directory.
     pub fn channel(&self, name: &str) -> Session { Session::open(self.channels_path().join(name)) }
 
@@ -169,13 +172,17 @@ pub fn member(app: &App, name: &str, channel: &str, change: &Value) -> Result<()
 }
 
 /// What a session's context says of the channels it's in, if any: each, with its limit, that `tool`
-/// posts there, and which it hears.
-pub fn note(settings: &SessionSettings, tool: &str) -> Option<String> {
+/// posts there, which it hears, and where their posts are, which its sandbox lets it read
+/// (context::readable).
+pub fn note(app: &App, settings: &SessionSettings, tool: &str) -> Option<String> {
     if settings.channels.is_empty() { return None }
     let limit = |n: Option<u64>| n.map_or(String::new(), |n| format!(" (at most {n} posts a day)"));
     let listening: Vec<String> = settings.channels.iter().filter(|(_, m)| m.inputs).map(|(c, _)| format!("#{c}")).collect();
     let heard = if listening.is_empty() { String::new() } else { format!(", and posts in {} come to you as messages", listening.join(", ")) };
-    Some(format!("You're in the channels {}: {tool} posts there{heard}.", settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m.limit()))).join(", ")))
+    let posts = settings.channels.keys().map(|c| app.channel_path(c).join("posts.jsonl").display().to_string()).join(", ");
+    Some(format!("You're in the channels {}: {tool} posts there{heard}. Their posts so far, which you can read (not write), are in {posts}: a JSON object a line, \
+        {{id, from, text, at}}, `from` the session that posted it (null: the user) and `at` when, in seconds since 1970.",
+        settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m.limit()))).join(", ")))
 }
 
 /// The session's tool for its channels: message_channel, declared in every session, the same in each

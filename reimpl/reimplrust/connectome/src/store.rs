@@ -95,6 +95,14 @@ impl Session {
         Session { path, parent, fork, counts: RefCell::default(), repaired: RefCell::default(), priced: RefCell::default() }
     }
 
+    /// The directories the session's history is in: its own, then, for a fork, its parent's and theirs,
+    /// as far as they're there.
+    pub fn lineage(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.path.clone()];
+        if let Some(Ok(parent)) = &self.parent { dirs.extend(parent.lineage()) }
+        dirs
+    }
+
     /// A fork's parent. Reading what a fork shares when its parent isn't there panics, saying where it
     /// was looked for.
     fn parent(&self) -> &Session {

@@ -2502,6 +2502,64 @@ def clauded(tls, ca) -> str:
         mock.shutdown()
 
 
+def attached(tls, ca) -> str:
+    """Uploads and what a session reads outside its workspace. A file uploaded into a session goes into
+    WORKSPACE/uploads under its own name (its last part only), a taken one numbered before its
+    extension, and the answer says where; a session without a workspace, or a POST without the
+    x-connectome header, is refused. In its sandbox, a session reads (never writes) the channels it's in,
+    and its own logs once the user lets it, never another session's nor settings.json; its context
+    message says where they are."""
+    port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
+    mock = serve(mock_port, tls)
+    app = launch(root, port, ca)
+
+    def upload(name, file_name, data, headed=True):
+        request = urllib.request.Request(f'http://127.0.0.1:{port}/api/s/{name}/upload?name={urllib.parse.quote(file_name)}', data=data, headers={'x-connectome': '1'} if headed else {})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as error:
+            return error.code
+    try:
+        configure(root, f'https://localhost:{mock_port}', 12000, 2381, 595.25)
+        everything = json.loads(Path(root, 'settings.json').read_text())
+        everything['sandbox'].update(rw=[], network=False)   # /tmp, where root is, out of sight
+        Path(root, 'settings.json').write_text(json.dumps(everything))
+        call(port, '/api/sessions', {'name': 'up', 'workspace': work})
+        call(port, '/api/sessions', {'name': 'other'})
+        got = [upload('up', 'a b.txt', b'hello'), upload('up', 'a b.txt', b'again'), upload('up', '../evil.txt', b'x' * 70000), upload('up', 'noext', b'')]
+        if got != [{'path': 'uploads/a b.txt', 'bytes': 5}, {'path': 'uploads/a b-2.txt', 'bytes': 5}, {'path': 'uploads/evil.txt', 'bytes': 70000}, {'path': 'uploads/noext', 'bytes': 0}] \
+                or Path(work, 'uploads', 'a b-2.txt').read_bytes() != b'again' or Path(work, 'evil.txt').exists():
+            raise SystemExit(f'uploads answered {got}, the workspace has {sorted(os.listdir(Path(work, "uploads")))}')
+        if (refused := [upload('other', 'x.txt', b'x'), upload('up', 'x.txt', b'x', headed=False), upload('up', '', b'x')]) != [400, 403, 400]:
+            raise SystemExit(f'uploads that should be refused answered {refused}')
+        say(port, 'other', 'echo hi')
+        call(port, '/api/channels', {'name': 'lounge'})
+        call(port, '/api/s/up/channel', {'channel': 'lounge'})   # inputs off: it reads the channel, but hears nothing
+        call(port, '/api/c/lounge/post', {'text': 'echo hello lounge'})
+        call(port, '/api/s/up/settings', {'sandbox': True, 'logs': True, 'allow': ['bash']})
+        mine, theirs, lounge = Path(root, 'up', 'messages.jsonl'), Path(root, 'other', 'messages.jsonl'), Path(root, '.channels', 'lounge')
+        command = f'grep -c participant {mine}; cat {theirs} 2>&1; cat {lounge}/posts.jsonl | grep -c "hello lounge"; touch {lounge}/x 2>&1; touch {mine.parent}/x 2>&1; cat {root}/settings.json 2>&1'
+        last = lambda: [b for m in call(port, '/api/s/up/messages') for b in m['content'] if b['type'] == 'tool_result'][-1]['content']
+        say(port, 'up', 'call ' + json.dumps([['bash', {'command': command}]]))
+        lines = last().splitlines()
+        if not lines[0].isdigit() or lines[1:] != [f'cat: {theirs}: No such file or directory', '1', f"touch: cannot touch '{lounge}/x': Read-only file system",
+                                                   f"touch: cannot touch '{mine.parent}/x': Read-only file system", f'cat: {root}/settings.json: No such file or directory', '', '[exit code 1]']:
+            raise SystemExit(f'in its sandbox, with its logs, the session read {last()!r}')
+        context = [words(m) for m in call(port, '/api/s/up/messages') if m['participant'] == 'context'][-1]
+        if f'your own logs, in {mine.parent}' not in context or f'{lounge}/posts.jsonl' not in context:
+            raise SystemExit(f'the context message says {context!r}')
+        say(port, 'up', 'echo next')
+        call(port, '/api/s/up/settings', {'logs': False})
+        say(port, 'up', 'call ' + json.dumps([['bash', {'command': f'cat {mine} 2>&1 | head -c 200'}]]))
+        if last() != f'cat: {mine}: No such file or directory\n\n[exit code 0]':
+            raise SystemExit(f'with its logs off, the session read {last()!r}')
+        return f'{len(got)} uploads, and a sandbox that reads its channel and, when let, its logs'
+    finally:
+        app.terminate()
+        mock.shutdown()
+
+
 modeled = []   # the requests Model took, as it took them
 
 
@@ -2869,7 +2927,7 @@ def main(turns=60):
              'companion': lambda: accompanied((cert, key), ca), 'lifted': lambda: lifted((cert, key), ca), 'channels': lambda: channeled((cert, key), ca),
              'boards': lambda: boarded((cert, key), ca), 'gateway': lambda: gatewayed((cert, key), ca),
              'claude': lambda: clauded((cert, key), ca), 'fold': lambda: folded((cert, key), ca), 'spliced': lambda: spliced((cert, key), ca),
-             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca)}
+             'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca), 'attached': lambda: attached((cert, key), ca)}
     running = [forked.Process(target=part, args=(name, run, done)) for name, run in parts.items()]
     summaries, totals, failure = {}, {'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0}, None
     try:
@@ -2894,7 +2952,7 @@ def main(turns=60):
         print(failure)
         return 1
     print(f'{totals["chat"]} chat turns and {totals["memory"]} memory requests; {summaries["chat"]}; {totals["bytes"] // 1024} KB of requests streamed '
-          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}')
+          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}; {summaries["attached"]}')
     return 0
 
 

@@ -27,7 +27,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{api::brief, boards, channels, claude_fold, claude_mcp, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{api::brief, boards, channels, claude_fold, claude_mcp, context, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -143,8 +143,8 @@ impl Worker<'_> {
         if !own.questions { // the session's questions are off: Claude Code has no tool to ask them
             args.extend(["--disallowedTools".into(), QUESTIONS.into()]);
         }
-        let channels = channels::note(&own, &claude_mcp::called("message_channel"));
-        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name), channels].into_iter().flatten().collect();
+        let channels = channels::note(self.app, &own, &claude_mcp::called("message_channel"));
+        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name), channels, context::logs(&self.s, &own)].into_iter().flatten().collect();
         if !system.is_empty() {
             args.extend(["--append-system-prompt".into(), system.join("\n\n")]);
         }
@@ -343,6 +343,7 @@ impl Worker<'_> {
             }
             let mut sandbox: Sandbox = all.sandbox.clone();
             sandbox.rw.extend(boards::of(self.app, &own).iter().map(|b| self.app.board_path(b).to_string_lossy().into_owned()));
+            sandbox.ro.extend(context::readable(self.app, &self.s, &own));
             sandbox.ro.extend(command.iter().filter(|c| Path::new(c).is_absolute()).cloned()); // the program, and a script or loader it names
             // its login and sessions; not ~/.claude.json, its global settings, which a headless run does without,
             // and which Claude Code saves by putting a new file in its place, so a bind of it can go stale

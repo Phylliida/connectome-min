@@ -31,6 +31,9 @@ static FONTS: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/
 const BODY_LIMIT: u64 = 32 << 20;
 const GATEWAY_BODY_LIMIT: u64 = 1 << 30;
 
+/// The largest file uploaded into a session's workspace (upload), written as it comes, never held whole.
+const UPLOAD_LIMIT: u64 = 512 << 20;
+
 /// How long a page may keep a write waiting before it's left behind.
 const PAGE_WAIT: Duration = Duration::from_secs(30);
 
@@ -67,13 +70,28 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let headers: HashMap<String, String> = lines.take_while(|h| !h.is_empty()).filter_map(field).collect();
     let header = |name: &str| headers.get(name).map_or("", String::as_str);
     let length = header("content-length").parse().unwrap_or(0u64);
+    let names = |addr: &String| [addr.clone(), format!("localhost:{}", addr.rsplit(':').next().unwrap_or(""))];
+    let ours = [Some(&app.addr), app.https.as_ref()].into_iter().flatten().flat_map(names).any(|host| host == header("host")) && (method != "POST" || headers.contains_key("x-connectome"));
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if let ("POST", ["api", "s", name, "upload"]) = (method, path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().as_slice()) {
+        let mut body = (&mut reader).take(length);
+        let saved = match () {
+            _ if !ours => Err(("403 Forbidden", "this server answers only its own page".to_string())),
+            _ if length > UPLOAD_LIMIT => Err(("413 Content Too Large", format!("an upload takes {} MiB at most", UPLOAD_LIMIT >> 20))),
+            _ => upload(app, name, query, length, &mut body).map_err(|why| ("400 Bad Request", why)),
+        };
+        io::copy(&mut body, &mut io::sink())?; // read whole even when refused, as below
+        return match saved {
+            Ok(v) => send(&mut stream, "200 OK", "application/json", json::to_string(&v).as_bytes()),
+            Err((status, why)) => fail(&mut stream, status, &why),
+        };
+    }
     let limit = if target.starts_with("/gateway/") { GATEWAY_BODY_LIMIT } else { BODY_LIMIT };
     let mut raw = vec![];
     (&mut reader).take(length.min(limit)).read_to_end(&mut raw)?;
     // read whole even when refused: a socket closed with a request unread resets, and the refusal can be lost
     io::copy(&mut (&mut reader).take(length.saturating_sub(limit)), &mut io::sink())?;
-    let names = |addr: &String| [addr.clone(), format!("localhost:{}", addr.rsplit(':').next().unwrap_or(""))];
-    if ![Some(&app.addr), app.https.as_ref()].into_iter().flatten().flat_map(names).any(|host| host == header("host")) || method == "POST" && !headers.contains_key("x-connectome") {
+    if !ours {
         return fail(&mut stream, "403 Forbidden", "this server answers only its own page");
     }
     if length > limit {
@@ -87,7 +105,6 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         Err(_) if raw.is_empty() => Value::Null,
         Err(e) => return fail(&mut stream, "400 Bad Request", &format!("the request's body: {e}")),
     };
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query: Query = query.split('&').filter_map(|kv| kv.split_once('=')).filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let reply = match (method, parts.as_slice()) {
@@ -130,6 +147,37 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         Ok(None) => Ok(()),
         Ok(Some(v)) => send(&mut stream, "200 OK", "application/json", json::to_string(&v).as_bytes()),
         Err(e) => fail(&mut stream, "400 Bad Request", &e),
+    }
+}
+
+/// A file uploaded into session `name`'s workspace, its body `length` bytes: WORKSPACE/uploads/NAME, NAME
+/// the query's `name` (its last part only), or, taken, NAME-2 and so on before its extension; answered
+/// with {path, bytes}, the path relative to the workspace. One cut short isn't kept.
+fn upload(app: &App, name: &str, query: &str, length: u64, body: &mut impl Read) -> Result<Value, String> {
+    if !named(name) || !app.root.join(name).is_dir() { return Err(format!("no session {name}")) }
+    let workspace = app.profile(name)?.workspace.ok_or("the session has no workspace to upload into: give it one in its settings")?;
+    let given = query.split('&').find_map(|kv| kv.strip_prefix("name=")).map(|n| percent_encoding::percent_decode_str(n).decode_utf8_lossy().into_owned()).unwrap_or_default();
+    let file_name = Path::new(&given).file_name().and_then(|n| n.to_str()).filter(|n| !n.trim().is_empty()).ok_or("an upload needs a file name")?.to_string();
+    let dir = workspace.join("uploads");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    let (stem, extension) = match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (file_name.clone(), String::new()),
+    };
+    let (kept, mut file) = (1..).map(|n| if n == 1 { file_name.clone() } else { format!("{stem}-{n}{extension}") }).find_map(|kept| {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&kept)) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+            opened => Some((kept, opened)),
+        }
+    }).expect("a free name");
+    let path = dir.join(&kept);
+    let written = file.as_mut().map_err(|e| e.to_string()).and_then(|f| io::copy(body, f).map_err(|e| e.to_string()));
+    match written {
+        Ok(n) if n == length => Ok(obj! {"path" => format!("uploads/{kept}"), "bytes" => n}),
+        cut => {
+            let _ = std::fs::remove_file(&path);
+            Err(match cut { Ok(n) => format!("the upload stopped after {n} of its {length} bytes"), Err(e) => format!("can't write {}: {e}", path.display()) })
+        }
     }
 }
 

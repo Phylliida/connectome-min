@@ -242,6 +242,10 @@ form textarea { resize: vertical; min-height: 42px; }
 #say, #post { align-items: stretch; }   /* its buttons as tall as the message box, which the user can make taller */
 #status { color: var(--muted); font-size: 12px; padding: 0 16px 8px; min-height: 18px; }
 #record.on { color: #fff; background: var(--warn); border-color: var(--warn); }   /* recording */
+#halves { display: flex; flex-direction: column; gap: 4px; }   /* Record above, Attach below, each half as tall */
+#halves .icon { flex: 1; padding: 2px 7px; }
+#halves .icon svg { width: 17px; height: 17px; }
+#attach.on { color: var(--muted); }   /* uploading */
 #recording { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--muted); padding: 0 16px 6px; }
 #recording .dot { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
 #recording .partial { color: var(--ink); font-style: italic; }   /* heard, not finished yet */
@@ -1286,6 +1290,7 @@ function SessionForm({ preset }) {
     ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
     <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Claude Code' : 'bash'} in the sandbox</label>
+    ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
     ${!inClaude && html`<label title="On, the model can look at image files in its workspace (read_image); only for a model that takes images, since an image in its context fails every request to one that doesn't"><input name="images" type="checkbox" defaultChecked=${!!s.images} /> Images: the model can look at them</label>`}
     ${!inClaude && html`<label title="On, the provider's server is asked to build each folded request's cache, and each memory request's, from pieces of conversations it has cached, so they aren't read again from the start (KV-SPLICE.md); only for a server that can, like the Kimi-K3 one"><input name="splice" type="checkbox" defaultChecked=${!!s.splice} /> Splice: build caches from pieces</label>`}
@@ -1351,8 +1356,13 @@ function SayForm() {
     <textarea id="text" name="text" placeholder="Message (Enter sends, Shift+Enter for a new line)" onKeyDown=${enters} onInput=${(e) => { fit(e.target); saveDraft(current(), e.target.value); }}></textarea>
     <button class="icon send" title="Send (Enter)" aria-label="Send">${ICONS.send()}</button>
     <button type="button" id="continue" class="icon" title="Let the model go on, without a message" aria-label="Continue" onClick=${() => turn(null)}>${ICONS.go()}</button>
-    <button type="button" id="record" class=${recording ? 'icon on' : 'icon'} aria-pressed=${!!recording} disabled=${recording?.phase === 'stopping'} onClick=${record}
-      title=${recording ? 'Stop recording' : 'Record: what the microphone hears goes into the message box as it\'s heard, never sent'} aria-label=${recording ? 'Stop recording' : 'Record'}>${ICONS.mic()}</button>
+    <div id="halves">
+      <button type="button" id="record" class=${recording ? 'icon on' : 'icon'} aria-pressed=${!!recording} disabled=${recording?.phase === 'stopping'} onClick=${record}
+        title=${recording ? 'Stop recording' : 'Record: what the microphone hears goes into the message box as it\'s heard, never sent'} aria-label=${recording ? 'Stop recording' : 'Record'}>${ICONS.mic()}</button>
+      <button type="button" id="attach" class=${page.uploading ? 'icon on' : 'icon'} disabled=${!state?.settings?.workspace || !!page.uploading} onClick=${() => document.getElementById('files').click()}
+        title=${!state?.settings?.workspace ? 'Attach: the session needs a workspace to upload into' : page.uploading ? `Uploading ${page.uploading}…` : 'Attach: files go into the workspace\'s uploads folder, and the message box says where'} aria-label="Attach">${ICONS.clip()}</button>
+      <input type="file" id="files" multiple hidden onChange=${attach} />
+    </div>
     <button type="button" id="stop" class="icon stop" title="Stop the turn" aria-label="Stop" disabled=${!page.live} onClick=${stop}>${ICONS.stop()}</button>
   </form>`;
 }
@@ -1390,6 +1400,8 @@ const ICONS = {
     <circle cx="17" cy="4.6" r="1.8" fill="currentColor" stroke="none" /></svg>`,
   copy: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="8.5" y="8.5" width="12" height="12" rx="2" fill="currentColor" fill-opacity=".14" /><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" /></svg>`,
+  clip: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.2-8.2a3.3 3.3 0 0 1 4.7 4.7l-8.2 8.2a1.7 1.7 0 0 1-2.4-2.4l7.5-7.5" /></svg>`,
   mic: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="9" y="2.5" width="6" height="11.5" rx="3" fill="currentColor" fill-opacity=".14" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4M8.5 21.5h7" /></svg>`,
   gear: () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
@@ -2201,6 +2213,28 @@ function hear(rec, results) {
   box.value = text;
   fit(box);
   if (typing) box.setSelectionRange(start, end); else box.scrollTop = box.scrollHeight;   // where the user is, or the newest
+}
+
+// files picked with Attach, each uploaded into the session's workspace (WORKSPACE/uploads, a taken name
+// numbered), then where it went written into its message box, never sent, as Record writes there
+async function attach(e) {
+  const [name, files] = [current(), [...e.target.files]];
+  e.target.value = '';   // the same file can be picked again
+  for (const file of files) {
+    page.uploading = file.name;
+    redraw();
+    try {
+      const v = await (await fetch(`/api/s/${name}/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'x-connectome': '1' }, body: file })).json();
+      if (v?.error) throw new Error(`${file.name}: ${v.error}`);
+      const box = current() === name && document.getElementById('text'), line = `[attached ${v.path}]`;
+      const text = box ? box.value : drafts.get(name) ?? (await api(`/api/s/${name}`)).draft ?? '';   // the page has gone to another session: its draft as kept
+      const joined = text.trimEnd() + (text.trim() ? '\n' : '') + line;
+      saveDraft(name, joined);
+      if (box) { box.value = joined; fit(box); }
+    } catch (err) { fail(err); }
+  }
+  page.uploading = null;
+  redraw();
 }
 
 // the recording's line above the message box: what it's doing and for how long, into which session if

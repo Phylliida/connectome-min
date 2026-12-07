@@ -17,6 +17,7 @@
 
 use crate::{boards, channels, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
 use connectome::{json::{Json, Value}, obj, store::Session};
+use itertools::Itertools;
 use std::path::Path;
 
 /// The participant of the context message.
@@ -51,6 +52,24 @@ pub fn last(s: &Session) -> String {
     last.and_then(|m| m["content"].arr().first().and_then(|b| b["text"].as_str()).map(String::from)).unwrap_or_default()
 }
 
+/// What a session reads outside its workspace besides the sandbox's paths, read-only: the channels it's
+/// in, and its own logs if the user lets it read them (`logs`): its directory and, a fork, its parents'.
+/// The files aren't the settings' (ROOT/settings.json, which holds the keys, is in none of them).
+pub fn readable(app: &App, s: &Session, settings: &SessionSettings) -> Vec<String> {
+    let channels = settings.channels.keys().map(|c| app.channel_path(c));
+    let logs = if settings.logs { s.lineage() } else { vec![] };
+    channels.chain(logs).map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+/// What a session's context says of its own logs, if the user lets it read them.
+pub fn logs(s: &Session, settings: &SessionSettings) -> Option<String> {
+    if !settings.logs { return None }
+    let dirs = s.lineage();
+    let forked = if dirs.len() > 1 { format!(" A fork, you share the start of your history with {}, whose logs you can read too.", dirs[1..].iter().map(|d| d.display().to_string()).join(", then ")) } else { String::new() };
+    Some(format!("You can read (not write) your own logs, in {}: messages.jsonl is your whole conversation, a JSON object a message, as it was before \
+        memories took the place of its older part; layer1.jsonl and up are your memories, by level.{forked}", dirs[0].display()))
+}
+
 /// The context message for session `name` now: what it is and has that its `prompt` doesn't say, from
 /// its `settings`, the `sandbox` its commands run in, if any, the `boards` it's on, whether the server
 /// has a search server (`searching`), and the `tools` the server has.
@@ -67,7 +86,8 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
             dir.display(), b.rw, b.ro, if b.network { "" } else { ", and have no network" }),
     });
     lines.extend(boards::note(app, boards, name));
-    lines.extend(channels::note(settings, "message_channel"));
+    lines.extend(channels::note(app, settings, "message_channel"));
+    lines.extend(logs(s, settings));
     match (&settings.companion, &settings.accompanies) {
         (Some(companion), _) => lines.push(format!("Your partner is {companion}, your companion on this work: another AI, in a session of its own, which keeps the user's goal \
             for it in mind; talk to it as a collaborator. The message tool reaches it.")),
