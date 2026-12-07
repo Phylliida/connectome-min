@@ -14,6 +14,10 @@ step it's on (a call's result), or as a turn of its own once the turn's reply is
 - 'question': two questions (AskUserQuestion, one of them multiSelect), whose result is what the answer
   gave, told as Claude Code tells it ("The user answered: …"), or the denial; its reply says it;
 - 'hang': text, then nothing, as a turn the user will stop;
+- 'post CHANNEL TEXT': a call to message_channel on the MCP server named connectome in its --mcp-config,
+  over HTTP as Claude Code's client speaks to one (initialize, the initialized notification, tools/list,
+  tools/call), asked about unless --allowedTools names it; its result the server's, its reply the
+  tools the server listed;
 - anything else: 'You said: …'.
 
 Run with --converse, it is Claude Code as the gateway sees it instead: it keeps its conversation
@@ -104,6 +108,16 @@ def outside():
         return False
     except OSError:
         return True
+
+
+def mcp(server, method, params, notify=False):
+    """A JSON-RPC message to an HTTP MCP server, as Claude Code sends one: its result, or for a
+    notification the HTTP status."""
+    message = {'jsonrpc': '2.0', 'method': method, 'params': params, **({} if notify else {'id': 1})}
+    request = urllib.request.Request(server['url'], data=json.dumps(message).encode(),
+                                     headers={**server.get('headers', {}), 'content-type': 'application/json', 'accept': 'application/json, text/event-stream'})
+    with urllib.request.urlopen(request, timeout=10) as r:
+        return r.status if notify else json.loads(r.read())['result']
 
 
 LIMITS = {'status': 'allowed', 'unifiedWindows': {'five_hour': {'utilization': 0.26, 'resetsAt': 1792970400}, 'seven_day': {'utilization': 0.07, 'resetsAt': 1793300400}}}
@@ -317,6 +331,25 @@ while (message := waiting.pop(0) if waiting else inbox.get()) is not None:
         say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': ' done.'}}, 'parent_tool_use_id': None})
         say({'type': 'assistant', 'message': {'id': reply_id, 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Lingering done.'}]}, 'parent_tool_use_id': None, 'session_id': session})
         said = 'lingered'
+    elif text.startswith('post '):
+        _, channel, said_there = text.split(' ', 2)
+        configs = [json.loads(a) for a in args[args.index('--mcp-config') + 1:] if a.startswith('{')]
+        server = next(c['mcpServers']['connectome'] for c in configs if 'connectome' in c.get('mcpServers', {}))
+        mcp(server, 'initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'fake', 'version': '0'}})
+        initialized = mcp(server, 'notifications/initialized', {}, notify=True)
+        listed = [t['name'] for t in mcp(server, 'tools/list', {})['tools']]
+        name, given = 'mcp__connectome__message_channel', {'channel': channel, 'text': said_there}
+        streamed(0, {'type': 'tool_use', 'id': 'toolu_post', 'name': name, 'input': given}, [json.dumps(given)])
+        allowed_ = '--allowedTools' in args and name in args[args.index('--allowedTools') + 1].split(',')
+        if not allowed_:
+            say({'type': 'control_request', 'request_id': 'ask-post', 'request': {'subtype': 'can_use_tool', 'tool_name': name, 'input': given, 'tool_use_id': 'toolu_post'}})
+            allowed_ = answer()['behavior'] == 'allow'
+        result = mcp(server, 'tools/call', {'name': 'message_channel', 'arguments': given}) if allowed_ else {'content': [{'type': 'text', 'text': 'denied'}], 'isError': True}
+        say({'type': 'user', 'message': {'role': 'user', 'content': [{'tool_use_id': 'toolu_post', 'type': 'tool_result', 'content': result['content'], 'is_error': result.get('isError', False)}]},
+             'parent_tool_use_id': None, 'session_id': session})
+        start(1200)
+        said = f'Listed {listed}, initialized {initialized}.'
+        streamed(0, {'type': 'text', 'text': said}, [said])
     elif text == 'hang':
         streamed(0, {'type': 'text', 'text': 'Working'}, ['Working'])
         time.sleep(60)

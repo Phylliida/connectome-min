@@ -250,7 +250,8 @@ What a session says otherwise stays in its session, so it stops posting when it 
 user sets who's in a channel and who listens. A channel is `ROOT/.channels/NAME/`: `posts.jsonl`,
 each post `{id, from, text, at}` (`from` null for the user's, `at` when, in seconds since 1970), and `channel.json`, its `description`;
 the hub alone writes both. A fork, and a new companion, are in no channel. Sessions can't yet read a channel's history
-beyond what they hear.
+beyond what they hear. A Claude Code session posts with the same tool, which this server serves it as
+an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the channels it's in.
 
 Boards (`app/src/boards.rs`) are kanban boards kept as files, which sessions work on with the tools
 they have. A board is `ROOT/.boards/NAME/`: `board.json` (its columns' order and its description),
@@ -394,8 +395,10 @@ command, which only settings.json sets, and wants no key for it. Each turn runs 
 session's workspace, speaking JSON lines on its stdin and stdout as the Agent SDK does
 (`--print --input-format stream-json --output-format stream-json`, its control requests asking
 before a tool runs), with the session's model and its system prompt appended to Claude Code's
-(`--append-system-prompt`, boards' note included), the MCP servers of `mcp.json` and no others
-(`--strict-mcp-config`), none of the user's Claude Code settings files (`--setting-sources ""`),
+(`--append-system-prompt`, boards' and channels' notes included), the MCP servers of `mcp.json` and
+no others (`--strict-mcp-config`) besides this server's own for the session (`app/src/claude_mcp.rs`:
+`POST /mcp/NAME`, the MCP's streamable HTTP, a JSON answer to each message), whose `message_channel`
+Claude Code calls as `mcp__connectome__message_channel` and runs without asking (`--allowedTools`), none of the user's Claude Code settings files (`--setting-sources ""`),
 and Claude Code's own sandbox off. Its requests go through the gateway (ANTHROPIC_BASE_URL), headed
 `x-connectome-session: NAME`, which folds them (below), so its own compaction is off
 (`DISABLE_COMPACT=1`). In the session's sandbox, bubblewrap wraps all of Claude Code, as it

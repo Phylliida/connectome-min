@@ -168,6 +168,16 @@ pub fn member(app: &App, name: &str, channel: &str, change: &Value) -> Result<()
     }).map(drop)
 }
 
+/// What a session's context says of the channels it's in, if any: each, with its limit, that `tool`
+/// posts there, and which it hears.
+pub fn note(settings: &SessionSettings, tool: &str) -> Option<String> {
+    if settings.channels.is_empty() { return None }
+    let limit = |n: Option<u64>| n.map_or(String::new(), |n| format!(" (at most {n} posts a day)"));
+    let listening: Vec<String> = settings.channels.iter().filter(|(_, m)| m.inputs).map(|(c, _)| format!("#{c}")).collect();
+    let heard = if listening.is_empty() { String::new() } else { format!(", and posts in {} come to you as messages", listening.join(", ")) };
+    Some(format!("You're in the channels {}: {tool} posts there{heard}.", settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m.limit()))).join(", ")))
+}
+
 /// The session's tool for its channels: message_channel, declared in every session, the same in each
 /// (the channels it's in, the context message says: context.rs), and failing for a channel it isn't
 /// in. It doesn't ask the user first.

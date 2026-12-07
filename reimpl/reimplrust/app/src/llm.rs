@@ -207,13 +207,15 @@ fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn()
 pub enum Piece { Thinking(String), Text(String), Calling(String), Input(String) }
 
 /// The server-sent events that build a reply; any other passes. Claude Code passes them on too (claude.rs).
+/// A block's events name it by its index: llama.cpp's server starts each call and streams its input,
+/// then stops them all at the end.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Streamed {
     MessageStart { message: Started },
-    ContentBlockStart { content_block: Content },
-    ContentBlockDelta { delta: Delta },
-    ContentBlockStop {},
+    ContentBlockStart { index: Option<usize>, content_block: Content },
+    ContentBlockDelta { index: Option<usize>, delta: Delta },
+    ContentBlockStop { index: Option<usize> },
     MessageDelta { delta: Stopped, #[serde(default)] usage: Counted },
     Error { error: Failure },
     #[serde(other)] Other, // ping, message_stop
@@ -262,21 +264,30 @@ pub enum Delta {
 
 fn no_input() -> Value { obj! {} }
 
-/// A streamed reply as its events build it, and whether its caller stopped it.
+/// A streamed reply as its events build it, each block with its index, and whether its caller stopped it.
 #[derive(Default)]
-struct Reply { blocks: Vec<Content>, stop: Option<String>, used: Usage, halted: bool }
+struct Reply { blocks: Vec<(Option<usize>, Content)>, stop: Option<String>, used: Usage, halted: bool }
 
 impl Reply {
+    /// The block an event names by `index` (none named: the newest).
+    fn block(&mut self, index: Option<usize>) -> Option<&mut Content> {
+        let found = match index {
+            Some(_) => self.blocks.iter_mut().rev().find(|(at, _)| *at == index),
+            None => self.blocks.last_mut(),
+        };
+        found.map(|(_, block)| block)
+    }
+
     fn event(&mut self, e: Streamed, show: &mut impl FnMut(Piece) -> bool) -> Result<(), Failed> {
         match e {
             Streamed::MessageStart { message } => self.used(&message.usage),
-            Streamed::ContentBlockStart { content_block } => {
+            Streamed::ContentBlockStart { index, content_block } => {
                 if let Content::ToolUse { name, .. } = &content_block {
                     self.halted |= !show(Piece::Calling(name.clone()));
                 }
-                self.blocks.push(content_block);
+                self.blocks.push((index, content_block));
             }
-            Streamed::ContentBlockDelta { delta } => match (self.blocks.last_mut().ok_or("a delta before its block")?, delta) {
+            Streamed::ContentBlockDelta { index, delta } => match (self.block(index).ok_or("a delta before its block")?, delta) {
                 (Content::Text { text }, Delta::Text { text: more }) => {
                     text.push_str(&more);
                     self.halted |= !show(Piece::Text(more));
@@ -292,8 +303,8 @@ impl Reply {
                 }
                 _ => {} // a delta this app doesn't keep
             },
-            Streamed::ContentBlockStop {} => {
-                if let Some(Content::ToolUse { input, json, .. }) = self.blocks.last_mut()
+            Streamed::ContentBlockStop { index } => {
+                if let Some(Content::ToolUse { input, json, .. }) = self.block(index)
                     && !json.is_empty()
                 {
                     *input = json::parse(json.as_bytes())?;
@@ -324,7 +335,7 @@ impl Reply {
 
     /// Whether any of its text or reasoning has come.
     fn began(&self) -> bool {
-        self.blocks.iter().any(|b| match b {
+        self.blocks.iter().any(|(_, b)| match b {
             Content::Text { text } => !text.is_empty(),
             Content::Thinking { thinking, .. } => !thinking.is_empty(),
             Content::RedactedThinking { .. } => true,
@@ -345,7 +356,7 @@ impl Reply {
             Some(failed) => return Err(failed),
         };
         let whole = stop != "stopped" && cut.is_none();
-        let kept = self.blocks.into_iter().filter(|b| whole || !matches!(b, Content::ToolUse { .. }));
+        let kept = self.blocks.into_iter().map(|(_, b)| b).filter(|b| whole || !matches!(b, Content::ToolUse { .. }));
         Ok(sparse(obj! {
             "stopReason" => stop,
             "content" => kept.filter_map(Content::logged).collect::<Vec<_>>(),
@@ -523,6 +534,32 @@ mod tests {
             obj! {"type" => "tool_use", "id" => "t3", "name" => "date", "input" => obj! {}},
         ];
         assert_eq!(reply.ended(None, true), Ok(obj! {"stopReason" => "tool_use", "content" => content, "usage" => obj! {"inputTokens" => 15.0, "outputTokens" => 7.0}}));
+    }
+
+    #[test]
+    fn calls_stopped_together_each_keep_their_input() {
+        // as llama.cpp's server streams calls: each started and its input streamed, then all stopped at the end
+        let (reply, failed, _) = streamed(&[
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":3}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Two."}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"bash"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"ls\"}"}}"#,
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t2","name":"bash"}}"#,
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"pwd\"}"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+            r#"{"type":"content_block_stop","index":2}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#,
+        ]);
+        assert!(failed.is_none());
+        let content = vec![
+            obj! {"type" => "thinking", "thinking" => "Two.", "signature" => "c2ln"},
+            obj! {"type" => "tool_use", "id" => "t1", "name" => "bash", "input" => obj! {"command" => "ls"}},
+            obj! {"type" => "tool_use", "id" => "t2", "name" => "bash", "input" => obj! {"command" => "pwd"}},
+        ];
+        assert_eq!(reply.ended(None, true), Ok(obj! {"stopReason" => "tool_use", "content" => content, "usage" => obj! {"inputTokens" => 3.0, "outputTokens" => 9.0}}));
     }
 
     #[test]

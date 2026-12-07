@@ -4,7 +4,7 @@
 //! carry an x-connectome header (another site's page can't send one without a CORS preflight, which
 //! this server never approves), since a POST can change where the key goes.
 
-use crate::{boards, channels::{self, Post}, claude::{self, Limits}, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
+use crate::{boards, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
 use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
@@ -116,6 +116,11 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         (_, ["api", "c", name, ..]) => Err(format!("no channel {name}")),
         (_, ["api", "b", name, rest @ ..]) if named(name) && app.board_exists(name) => on_board(app, method, name, rest, &body),
         (_, ["api", "b", name, ..]) => Err(format!("no board {name}")),
+        ("POST", ["mcp", name]) if named(name) && app.root.join(name).is_dir() => return match claude_mcp::answer(app, name, &body) {
+            Some(answer) => send(&mut stream, "200 OK", "application/json", json::to_string(&answer).as_bytes()),
+            None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification
+        },
+        (_, ["mcp", _]) => return fail(&mut stream, "405 Method Not Allowed", "the session's MCP server takes only POSTs"),
         _ => Err("not found".into()),
     };
     match reply {

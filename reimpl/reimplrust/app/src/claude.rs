@@ -5,11 +5,12 @@
 //!
 //!   claude --print --input-format stream-json --output-format stream-json --verbose
 //!          --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --setting-sources ""
-//!          --settings '{"sandbox":{"enabled":false}}' --strict-mcp-config [--mcp-config MCP]
-//!          --model MODEL [--append-system-prompt SYSTEM]
+//!          --settings '{"sandbox":{"enabled":false}}' --strict-mcp-config --mcp-config OWN [MCP]
+//!          --allowedTools mcp__connectome__message_channel --model MODEL [--append-system-prompt SYSTEM]
 //!          (--session-id ID | --resume ID)
 //!
-//! in the session's workspace, its requests sent to this server's gateway (ANTHROPIC_BASE_URL), with
+//! in the session's workspace, with this server's tools for the session (claude_mcp.rs: its channels')
+//! besides mcp.json's, its requests sent to this server's gateway (ANTHROPIC_BASE_URL), with
 //! x-connectome-session naming the session, which folds them (claude_fold.rs; Claude Code's own
 //! compaction off: DISABLE_COMPACT), and in the session's sandbox if it has one: bubblewrap
 //! around all of Claude Code, the same as bash's, with Claude Code's own files (its command's, and
@@ -26,7 +27,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{api::brief, boards, claude_fold, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{api::brief, boards, channels, claude_fold, claude_mcp, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -134,14 +135,16 @@ impl Worker<'_> {
         };
         let mut args: Vec<String> = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--replay-user-messages", "--permission-prompt-tool", "stdio", "--setting-sources", "", "--settings", SETTINGS, "--strict-mcp-config"].map(String::from).into();
-        if let Some(mcp) = &self.app.mcp_config {
-            args.extend(["--mcp-config".into(), mcp.clone()]);
-        }
+        // its own tools, this server's (claude_mcp.rs), then the MCP servers of mcp.json
+        args.extend(["--mcp-config".into(), claude_mcp::config(self.app, self.name)]);
+        args.extend(self.app.mcp_config.clone());
+        args.extend(["--allowedTools".into(), claude_mcp::allowed(self.app, self.name).join(",")]);
         args.extend(["--model".into(), own.model.clone()]);
         if !own.questions { // the session's questions are off: Claude Code has no tool to ask them
             args.extend(["--disallowedTools".into(), QUESTIONS.into()]);
         }
-        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name)].into_iter().flatten().collect();
+        let channels = channels::note(&own, &claude_mcp::called("message_channel"));
+        let system: Vec<String> = [own.system.clone().filter(|s| !s.is_empty()), boards::note(self.app, &boards, self.name), channels].into_iter().flatten().collect();
         if !system.is_empty() {
             args.extend(["--append-system-prompt".into(), system.join("\n\n")]);
         }
@@ -408,10 +411,10 @@ struct Reply { id: String, blocks: Vec<Value> }
 /// A piece for the pages from an event of the reply's stream.
 fn piece(event: Streamed) -> Option<Piece> {
     match event {
-        Streamed::ContentBlockStart { content_block: Content::ToolUse { name, .. } } => Some(Piece::Calling(name)),
-        Streamed::ContentBlockDelta { delta: Delta::Text { text } } => Some(Piece::Text(text)),
-        Streamed::ContentBlockDelta { delta: Delta::Thinking { thinking } } => Some(Piece::Thinking(thinking)),
-        Streamed::ContentBlockDelta { delta: Delta::InputJson { partial_json } } => Some(Piece::Input(partial_json)),
+        Streamed::ContentBlockStart { content_block: Content::ToolUse { name, .. }, .. } => Some(Piece::Calling(name)),
+        Streamed::ContentBlockDelta { delta: Delta::Text { text }, .. } => Some(Piece::Text(text)),
+        Streamed::ContentBlockDelta { delta: Delta::Thinking { thinking }, .. } => Some(Piece::Thinking(thinking)),
+        Streamed::ContentBlockDelta { delta: Delta::InputJson { partial_json }, .. } => Some(Piece::Input(partial_json)),
         _ => None,
     }
 }

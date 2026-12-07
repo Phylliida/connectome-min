@@ -15,9 +15,8 @@
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
 //! no longer has stays declared, and a call to it fails, saying why.
 
-use crate::{boards, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
+use crate::{boards, channels, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
 use connectome::{json::{Json, Value}, obj, store::Session};
-use itertools::Itertools;
 use std::path::Path;
 
 /// The participant of the context message.
@@ -68,12 +67,7 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
             dir.display(), b.rw, b.ro, if b.network { "" } else { ", and have no network" }),
     });
     lines.extend(boards::note(app, boards, name));
-    if !settings.channels.is_empty() {
-        let limit = |n: Option<u64>| n.map_or(String::new(), |n| format!(" (at most {n} posts a day)"));
-        let listening: Vec<String> = settings.channels.iter().filter(|(_, m)| m.inputs).map(|(c, _)| format!("#{c}")).collect();
-        let heard = if listening.is_empty() { String::new() } else { format!(", and posts in {} come to you as messages", listening.join(", ")) };
-        lines.push(format!("You're in the channels {}: message_channel posts there{heard}.", settings.channels.iter().map(|(c, m)| format!("#{c}{}", limit(m.limit()))).join(", ")));
-    }
+    lines.extend(channels::note(settings, "message_channel"));
     match (&settings.companion, &settings.accompanies) {
         (Some(companion), _) => lines.push(format!("Your partner is {companion}, your companion on this work: another AI, in a session of its own, which keeps the user's goal \
             for it in mind; talk to it as a collaborator. The message tool reaches it.")),

@@ -2311,7 +2311,9 @@ def clauded(tls, ca) -> str:
     own messages, doesn't have it; the subagent's stream stays out of the page. Its questions
     (AskUserQuestion) wait for the user's answers, which the call runs with, even when the tool is
     always allowed; declined, its result says so; with the session's questions off, Claude Code runs
-    without the tool (--disallowedTools AskUserQuestion). What the user says while
+    without the tool (--disallowedTools AskUserQuestion). In a channel, Claude Code posts there with
+    message_channel from this server's MCP server for the session, which it runs without asking, its
+    system prompt saying the channels it's in. What the user says while
     a turn runs goes to Claude Code at once, shown as with Claude Code until it takes it in, after the
     call it's on, where the log has it, the turn going on with it; said during the turn's reply, it's
     a turn of its own in the same run, which the turn waits for. The context shown is the last request's
@@ -2473,6 +2475,18 @@ def clauded(tls, ca) -> str:
         say(port, 'cc', 'question', {'AskUserQuestion': 'deny'})
         if seen['asked'][asked:] != ['AskUserQuestion'] or log()[-2] != ('user', [{'type': 'tool_result', 'toolUseId': 'toolu_q', 'content': 'The user declined to answer the questions.', 'isError': True}]):
             raise SystemExit(f'questions always allowed asked {seen["asked"][asked:]}, declined, were logged as {log()[-2]}')
+        call(port, '/api/channels', {'name': 'lounge'})   # in a channel, Claude Code posts there with this server's tool, which it runs without asking
+        call(port, '/api/s/cc/channel', {'channel': 'lounge', 'per_day': 5})
+        asked = len(seen['asked'])
+        if (said := say(port, 'cc', 'post lounge hi from claude')[0]) != "Listed ['message_channel'], initialized 202." or seen['asked'][asked:] \
+                or [(p['from'], p['text']) for p in call(port, '/api/c/lounge/posts')] != [('cc', 'hi from claude')]:
+            raise SystemExit(f'Claude Code\'s post said {said!r}, asked about {seen["asked"][asked:]}, the channel has {call(port, "/api/c/lounge/posts")}')
+        posted = [b for _, content in log() for b in content if b.get('toolUseId') == 'toolu_post']
+        system = runs()[-1]['args'][runs()[-1]['args'].index('--append-system-prompt') + 1]
+        if posted != [{'type': 'tool_result', 'toolUseId': 'toolu_post', 'content': [{'type': 'text', 'text': 'Posted in #lounge; no one else there listens now, but the user reads it. You have 4 of your 5 posts a day left there.'}]}] \
+                or 'channels #lounge (at most 5 posts a day): mcp__connectome__message_channel posts there.' not in system:
+            raise SystemExit(f'Claude Code\'s post was logged as {posted}, its system prompt appended {system!r}')
+        call(port, '/api/s/cc/channel', {'channel': 'lounge', 'leave': True})
         refused('/api/s/cc/fork', {'at': 1, 'name': 'cc-fork'})
         refused('/api/s/cc/companion', {'name': 'pal', 'goal': 'help'})
         r, events = following(port, 'cc')
