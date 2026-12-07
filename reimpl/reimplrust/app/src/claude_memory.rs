@@ -32,9 +32,10 @@ impl Host for Remembering<'_, '_> {
 
     fn complete(&mut self, request: &Request, reader: &mut Reader) -> Result<Value, String> {
         let own = self.worker.app.profile(self.worker.name)?;
-        let model = if request.model.is_empty() { own.model } else { request.model.clone() };
-        let args: Vec<String> = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", SETTINGS,
+        let model = if request.model.is_empty() { own.model.clone() } else { request.model.clone() };
+        let mut args: Vec<String> = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", SETTINGS,
             "--strict-mcp-config", "--tools", "", "--system-prompt", "", "--no-session-persistence", "--model", &model].map(String::from).into();
+        args.extend(crate::claude::effort(&own).into_iter().flatten());
         let text = transcript(request, reader);
         let mut progress = Progress::new(self.worker, request, density_tokens(&text), &own.config);
         let mut claude = self.worker.start_claude(&self.command, &args, &[("CLAUDE_CODE_MAX_OUTPUT_TOKENS", request.max_tokens.to_string())])?;

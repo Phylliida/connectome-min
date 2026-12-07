@@ -1283,7 +1283,7 @@ function Provider({ p }) {
 
 // The ChatGPT model catalog can narrow the set of efforts accepted by the Responses API.
 function reasoningEfforts(provider, model) {
-  if (!provider || provider.command) return [];
+  if (!provider) return [];
   if (!provider.chatgpt) return ['low', 'medium', 'high', 'xhigh', 'max'];
   const api = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const advertised = provider.chatgpt.efforts?.[model];
@@ -1312,7 +1312,7 @@ function SessionForm({ preset }) {
     <label>Provider <select name="provider" id=${preset ? null : 'sprovider'} onChange=${pick}>${page.providers.map((p) => html`<option selected=${p.name === s.provider}>${p.name}</option>`)}</select></label>
     <label>Model ${models.length ? html`<select name="model" key=${provider}>${models.map((m) => html`<option value=${m} selected=${m === s.model}>${pickedProvider?.chatgpt?.labels[m] ?? m}</option>`)}</select>`
       : html`<input name="model" defaultValue=${s.model ?? ''} placeholder="its name, as the provider has it" />`}</label>
-    ${pickedProvider && !inClaude && html`<label>Reasoning effort <select name="reasoning_effort">
+    ${pickedProvider && html`<label title=${inClaude ? 'Claude Code is run with --effort, for its turns and its memories' : null}>Reasoning effort <select name="reasoning_effort">
       <option value="" selected=${!s.reasoning_effort}>Provider default</option>
       ${s.reasoning_effort && !efforts.includes(s.reasoning_effort) && html`<option value=${s.reasoning_effort} selected disabled>${s.reasoning_effort} (saved)</option>`}
       ${efforts.map(e => html`<option value=${e} selected=${e === s.reasoning_effort}>${e}</option>`)}

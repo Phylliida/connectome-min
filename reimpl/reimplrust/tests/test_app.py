@@ -2487,6 +2487,13 @@ def clauded(tls, ca) -> str:
                 or 'channels #lounge (at most 5 posts a day): mcp__connectome__message_channel posts there.' not in system:
             raise SystemExit(f'Claude Code\'s post was logged as {posted}, its system prompt appended {system!r}')
         call(port, '/api/s/cc/channel', {'channel': 'lounge', 'leave': True})
+        call(port, '/api/s/cc/settings', {'reasoning_effort': 'xhigh'})   # how hard it thinks: Claude Code's --effort
+        say(port, 'cc', 'hello with effort')
+        efforts = [r['args'][r['args'].index('--effort') + 1] if '--effort' in r['args'] else None for r in runs()[-2:]]
+        call(port, '/api/s/cc/settings', {'reasoning_effort': None})
+        say(port, 'cc', 'hello without')
+        if efforts[-1] != 'xhigh' or '--effort' in runs()[-1]['args']:
+            raise SystemExit(f'with reasoning_effort xhigh, then none, Claude Code ran with --effort {efforts[-1]}, then as {runs()[-1]["args"]}')
         refused('/api/s/cc/fork', {'at': 1, 'name': 'cc-fork'})
         refused('/api/s/cc/companion', {'name': 'pal', 'goal': 'help'})
         r, events = following(port, 'cc')

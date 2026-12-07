@@ -6,7 +6,7 @@
 //!   claude --print --input-format stream-json --output-format stream-json --verbose
 //!          --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --setting-sources ""
 //!          --settings '{"sandbox":{"enabled":false}}' --strict-mcp-config --mcp-config OWN [MCP]
-//!          --allowedTools mcp__connectome__message_channel --model MODEL [--append-system-prompt SYSTEM]
+//!          --allowedTools mcp__connectome__message_channel --model MODEL [--effort EFFORT] [--append-system-prompt SYSTEM]
 //!          (--session-id ID | --resume ID)
 //!
 //! in the session's workspace, with this server's tools for the session (claude_mcp.rs: its channels')
@@ -140,6 +140,7 @@ impl Worker<'_> {
         args.extend(self.app.mcp_config.clone());
         args.extend(["--allowedTools".into(), claude_mcp::allowed(self.app, self.name).join(",")]);
         args.extend(["--model".into(), own.model.clone()]);
+        args.extend(effort(&own).into_iter().flatten());
         if !own.questions { // the session's questions are off: Claude Code has no tool to ask them
             args.extend(["--disallowedTools".into(), QUESTIONS.into()]);
         }
@@ -412,6 +413,12 @@ impl Worker<'_> {
 /// the log keeps it, whether the log has it already (the turn's own, logged before Claude Code starts),
 /// and, for the user's, its job, which the pages show as handed over until then.
 struct Told { message: Value, logged: bool, job: Option<u64> }
+
+/// How hard the session's model thinks, as Claude Code is told it (--effort), if the session sets it;
+/// its turns and its memories' runs alike.
+pub fn effort(own: &crate::settings::SessionSettings) -> Option<[String; 2]> {
+    own.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(|e| ["--effort".into(), e.into()])
+}
 
 /// A message as Claude Code takes it on its stdin.
 pub fn told_line(message: &Value) -> Value {
