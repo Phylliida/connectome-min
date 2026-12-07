@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, BufReader, BufWriter, Write},
+    time::Duration,
 };
 
 const NAMESPACE: &str = "connectome";
@@ -121,6 +122,10 @@ fn write_body(
     out.flush()
 }
 
+/// The waits before each retry of a request that failed in a way that may pass: ChatGPT is often
+/// overloaded for a while, so every 3 s, 10 times.
+const RETRIES: [Duration; 10] = [Duration::from_secs(3); 10];
+
 fn failed(why: impl Into<String>, passing: bool) -> Failed {
     Failed { why: why.into(), passing }
 }
@@ -161,6 +166,7 @@ pub fn messages(
         }
     };
     let result = crate::llm::retried(
+        &RETRIES,
         || {
             let mut stream = Stream::default();
             let result = request(llm, plan, fields, turns, reader, &prefix).and_then(|body| {
@@ -443,6 +449,7 @@ impl Stream {
                     matches!(
                         code,
                         "server_error"
+                            | "server_is_overloaded"
                             | "rate_limit_exceeded"
                             | "subscription_sharing_usage_unavailable"
                             | "subscription_sharing_user_unavailable"
@@ -601,6 +608,15 @@ mod tests {
             .err()
             .unwrap();
         assert!(!err.passing && err.why.contains("Plan limit reached"));
+        let overloaded = stream(&[
+            json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}}),
+        ]);
+        let err = read_stream(overloaded.as_bytes(), &mut Stream::default(), None, &mut |_| true, &|| false).err().unwrap();
+        assert!(err.passing, "{}", err.why);
+        let tries = std::cell::Cell::new(0);
+        let waited = std::cell::Cell::new(Duration::ZERO);
+        let gave_up = crate::llm::retried(&RETRIES, || { tries.set(tries.get() + 1); Err::<(), _>(super::failed("ChatGPT server_is_overloaded", true)) }, &|| false, |_, _| {}, |d| waited.set(waited.get() + d));
+        assert_eq!((tries.get(), waited.get(), gave_up), (11, Duration::from_secs(30), Err("ChatGPT server_is_overloaded (tried 11 times)".into())));
         let refused = stream(&[
             json!({"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"refusal","refusal":"Declined"}]}],"usage":{"input_tokens":23,"input_tokens_details":{"cached_tokens":11},"output_tokens":4}}}),
         ]);

@@ -108,7 +108,7 @@ impl Llm {
         if let Some(plan) = &self.chatgpt {
             return crate::responses::messages(self, plan, &head, turns, reader, keep, &mut piece, stopped, retrying);
         }
-        retried(|| self.attempt(&head, turns, reader, keep, &mut piece), stopped, retrying, std::thread::sleep)
+        retried(&RETRIES, || self.attempt(&head, turns, reader, keep, &mut piece), stopped, retrying, std::thread::sleep)
     }
 
     /// One try of a request (messages).
@@ -193,10 +193,10 @@ impl Llm {
 pub enum Source<'a> { Request(&'a Value, &'a [Turn]), Reply(String) }
 
 /// `attempt`, tried until it succeeds, fails in a way that won't pass, or has failed once more than
-/// RETRIES has waits; `retrying` hears each retry (from 1) and why, then `wait` waits for it, a POLL
-/// at a time, and the user's stop (`stopped`) ends the waiting, failed.
-pub(crate) fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn() -> bool, mut retrying: impl FnMut(usize, &str), wait: impl Fn(Duration)) -> Result<T, String> {
-    for (n, &pause) in RETRIES.iter().enumerate() {
+/// `waits` has waits (RETRIES, or a provider's own); `retrying` hears each retry (from 1) and why, then
+/// `wait` waits for it, a POLL at a time, and the user's stop (`stopped`) ends the waiting, failed.
+pub(crate) fn retried<T>(waits: &[Duration], mut attempt: impl FnMut() -> Result<T, Failed>, stopped: &dyn Fn() -> bool, mut retrying: impl FnMut(usize, &str), wait: impl Fn(Duration)) -> Result<T, String> {
+    for (n, &pause) in waits.iter().enumerate() {
         match attempt() {
             Err(Failed { why, passing: true }) => {
                 retrying(n + 1, &why);
@@ -211,7 +211,7 @@ pub(crate) fn retried<T>(mut attempt: impl FnMut() -> Result<T, Failed>, stopped
             done => return done.map_err(|f| f.why),
         }
     }
-    attempt().map_err(|f| if f.passing { format!("{} (tried {} times)", f.why, RETRIES.len() + 1) } else { f.why })
+    attempt().map_err(|f| if f.passing { format!("{} (tried {} times)", f.why, waits.len() + 1) } else { f.why })
 }
 
 /// A piece of a reply as it streams in: of its reasoning or its text, a call's tool as the call starts,
@@ -494,7 +494,7 @@ mod tests {
             if tries.get() <= fails { Err(Failed { why: format!("no {}", tries.get()), passing }) } else { Ok(tries.get()) }
         };
         let stopped = || stop.is_some_and(|n| heard.borrow().len() >= n);
-        let outcome = retried(attempt, &stopped, |n, _| { heard.borrow_mut().push(n); waits.borrow_mut().push(Duration::ZERO) }, |d| *waits.borrow_mut().last_mut().expect("a retry") += d);
+        let outcome = retried(&RETRIES, attempt, &stopped, |n, _| { heard.borrow_mut().push(n); waits.borrow_mut().push(Duration::ZERO) }, |d| *waits.borrow_mut().last_mut().expect("a retry") += d);
         (outcome, heard.into_inner(), waits.into_inner())
     }
 
