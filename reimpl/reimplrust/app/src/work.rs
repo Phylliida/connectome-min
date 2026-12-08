@@ -11,7 +11,7 @@
 //! hub what the pages following the job see (Msg). The user can stop a turn: it ends where it is
 //! (Worker::stopped). A Claude Code session's turn is Claude Code's instead (claude.rs).
 
-use crate::{api::brief, boards, channels, claude, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
+use crate::{api::brief, boards, channels, claude, guard, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
 use connectome::{blocks::{density_tokens, raw_tokens, At}, config::Config, drive::{append, current, drive}, emit::{answer, select, Fit, Reader, Refusal}, json::{self, sparse, Json, Value}, obj};
 use connectome::{memory::{l1s_due, stalled, Host, Request, INTERRUPTED}, planner::Node, store::Session, turns::Turn};
 use serde::Serialize;
@@ -703,17 +703,25 @@ impl Worker<'_> {
         compiled.map_err(explained)
     }
 
-    /// Whether the user lets a call run. A tool that doesn't ask, or that the session always allows,
+    /// Whether the user lets a call run. A shell command the guard refuses doesn't, and one it finds
+    /// risky asks (guard.rs). A tool that doesn't ask, or that the session always allows,
     /// runs at once (and a call to no tool fails at once); otherwise the hub asks the pages and decides
     /// by a page's answer, however long that takes (a page that comes in later asks again), or until the
     /// user stops the turn.
     fn approve(&self, setup: &Setup, call: &Value) -> Result<(), String> {
         let (id, tool) = (call["id"].as_str().unwrap_or(""), call["name"].as_str().unwrap_or(""));
-        if !setup.tools.asking().contains(&tool) || self.app.profile(self.name)?.allow.contains(tool) {
+        let own = self.app.profile(self.name)?;
+        // a command the guard refuses fails, saying why; one it finds risky asks, whatever the session allows
+        let why = match guard::judge(&own, tool, &call["input"]) {
+            Some(v) if v.decision == guard::Decision::Deny => return Err(v.reason()),
+            Some(v) if v.decision == guard::Decision::Ask => Some(v.reason()),
+            _ => None,
+        };
+        if why.is_none() && (!setup.tools.asking().contains(&tool) || own.allow.contains(tool)) {
             return Ok(());
         }
         let (answer, answered) = channel();
-        self.tell(Msg::Ask { call: Asking { id: id.into(), tool: tool.into(), input: call["input"].clone(), agent: None }, answer });
+        self.tell(Msg::Ask { call: Asking { id: id.into(), tool: tool.into(), input: call["input"].clone(), agent: None, why }, answer });
         answered.recv().unwrap_or_else(|_| Err(DENIED.into())).map(drop)
     }
 
@@ -722,7 +730,7 @@ impl Worker<'_> {
     /// stopped), however long they take.
     fn ask_user(&self, call: &Value) -> Value {
         let (answer, answered) = channel();
-        let asking = Asking { id: call["id"].as_str().unwrap_or("").into(), tool: ask::NAME.into(), input: call["input"].clone(), agent: None };
+        let asking = Asking { id: call["id"].as_str().unwrap_or("").into(), tool: ask::NAME.into(), input: call["input"].clone(), agent: None, why: None };
         self.tell(Msg::Ask { call: asking, answer });
         let outcome = match answered.recv().unwrap_or_else(|_| Err(DENIED.into())) {
             Ok(given) => Ok(ask::told(&given).into()),

@@ -149,6 +149,8 @@ pub struct SessionSettings {
     #[serde(default)] pub logs: bool,
     // whether it has a schedule: a crontab it edits, whose lines' messages come to it at their times (schedules.rs)
     #[serde(default)] pub schedule: bool,
+    // whether its shell commands are checked before they run, a risky one asking first and a destructive one refused (guard.rs)
+    #[default(true)] #[serde(default = "on")] pub guard: bool,
     pub allow: BTreeSet<String>,          // the tools that run without asking
     #[default(180000.0)] pub window: f64, // tokens a request may take, the reply's included
     #[default(30000.0)] pub reserve: f64, // tokens for the reply (its reasoning too)

@@ -14,6 +14,8 @@ step it's on (a call's result), or as a turn of its own once the turn's reply is
 - 'question': two questions (AskUserQuestion, one of them multiSelect), whose result is what the answer
   gave, told as Claude Code tells it ("The user answered: …"), or the denial; its reply says it;
 - 'hang': text, then nothing, as a turn the user will stop;
+- 'shell COMMAND': a call to Bash running COMMAND that it asks about (can_use_tool), its reply 'Ran.',
+  or 'Denied: ' and the denial's message;
 - 'background': a subagent launched in the background (Agent), its result that it was launched, and
   text, its result ending the turn; then, 1.5 s on, the task done and a turn of its own on what it
   came to, as Claude Code 2.1 runs one while its input is open (background_tasks_changed,
@@ -353,6 +355,17 @@ while (message := waiting.pop(0) if waiting else inbox.get()) is not None:
              'parent_tool_use_id': None, 'session_id': session})
         start(1200)
         said = f'Listed {listed}, initialized {initialized}.'
+        streamed(0, {'type': 'text', 'text': said}, [said])
+    elif text.startswith('shell '):
+        given = {'command': text[len('shell '):]}
+        streamed(0, {'type': 'tool_use', 'id': 'toolu_sh', 'name': 'Bash', 'input': given}, [json.dumps(given)])
+        say({'type': 'control_request', 'request_id': 'ask-sh', 'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash', 'input': given, 'tool_use_id': 'toolu_sh'}})
+        decided = answer()
+        allowed = decided['behavior'] == 'allow'
+        say({'type': 'user', 'message': {'role': 'user', 'content': [{'tool_use_id': 'toolu_sh', 'type': 'tool_result', 'content': 'ran' if allowed else decided['message'], 'is_error': not allowed}]},
+             'parent_tool_use_id': None, 'session_id': session})
+        start(1200)
+        said = 'Ran.' if allowed else f'Denied: {decided["message"]}'
         streamed(0, {'type': 'text', 'text': said}, [said])
     elif text == 'background':
         task = {'task_id': 'a1', 'task_type': 'local_agent', 'subagent_type': 'general-purpose', 'description': 'Reply PONG'}

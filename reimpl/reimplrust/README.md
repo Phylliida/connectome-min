@@ -164,7 +164,8 @@ since one holds the keys:
   otherwise; on, it has `read_image`), whether its requests are spliced (`splice`, off unless the
   file says otherwise; see Splicing below), whether the model reads its own `logs` (off unless the
   file says otherwise; on, its directory and a fork's parents' are bound read-only into its sandbox,
-  and its context says where), whether it has a `schedule` (off unless the file says otherwise; see
+  and its context says where), whether its shell commands go through the `guard` (on unless the file
+  says otherwise; see The guard below), whether it has a `schedule` (off unless the file says otherwise; see
   Schedules below), the tools it always allows (`allow`), its
   `window`, `reserve`, the band its prompt folds in (`fold_above` and `fold_to`, always numbers: past
   `fold_above` tokens the context folds, down to `fold_to` or under it, and it never unfolds, neither
@@ -290,6 +291,19 @@ each post `{id, from, text, at}` (`from` null for the user's, `at` when, in seco
 the hub alone writes both. A fork, and a new companion, are in no channel. Sessions can't yet read a channel's history
 beyond what they hear, but a session in a channel reads its posts.jsonl, read-only in its sandbox, as its context says. A Claude Code session posts with the same tool, which this server serves it as
 an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the channels it's in.
+
+The guard (`app/src/guard.rs`) checks each shell command before it runs, bash's and Claude Code's
+Bash (a subagent's too), with a session's `guard` on (its settings panel; on unless the file says
+otherwise). A risky one (`git reset --hard`, a force push to a branch, a recursive delete outside
+known-safe paths, `find -delete`, `terraform apply`…) asks you even if the session always allows the
+tool, its card saying why and without Always allow; a destructive one (`rm -rf ~` or of a system
+path, `DROP TABLE`, `DELETE FROM` without `WHERE`, `mkfs`, `dd of=/dev/…`, a download piped into a
+shell, a force push to main) is refused, the model told why. It reads commands as text, splitting
+them at `&&`, `;` and pipes and reading again what `bash -c`, `python -c`, `$(…)` and backquotes run,
+so it catches accidents, not a determined command: the sandbox is what bounds them. It's a port of
+[claude-code-command-guard](https://github.com/Yodaisgaming/claude-code-command-guard) 1.0.2 (MIT,
+© 2026 Yannick Seelig), its rules and decisions, which a test holds to the original's on its test
+matrix and more (`app/src/guard/fixture.json`, from the original's `evaluate()`).
 
 Schedules (`app/src/schedules.rs`) are messages a session sends itself later, with no tool for them:
 a session with Schedule on (its settings panel) has `ROOT/.schedules/NAME/crontab`, bound read-write

@@ -116,13 +116,14 @@ pub enum Msg {
 
 /// A call that waits for the user's answer whether it may run: its id, tool and input, so a page can
 /// show a call the log doesn't have, as a call one of Claude Code's subagents makes isn't (`agent`,
-/// which subagent; claude.rs).
+/// which subagent; claude.rs), and why the guard asks, if it does (guard.rs).
 #[derive(Clone, Serialize)]
 pub struct Asking {
     pub id: String,
     pub tool: String,
     pub input: Value,
     #[serde(skip_serializing_if = "Option::is_none")] pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub why: Option<String>,
 }
 
 /// What a page following a session hears, a JSON object a line, its one field the event's name. Its

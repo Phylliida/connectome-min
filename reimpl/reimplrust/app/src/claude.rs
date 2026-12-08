@@ -29,7 +29,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{api::brief, boards, channels, claude_fold, claude_mcp, context, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{api::brief, boards, channels, claude_fold, claude_mcp, context, guard, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -292,7 +292,7 @@ impl Worker<'_> {
                     self.log_reply(&mut reply); // the call Claude Code asks about is in the log, where the pages answer it
                     let response = match serde_json::from_value(request) {
                         Ok(Asked::CanUseTool { tool_name, input, tool_use_id, agent_id }) => {
-                            let call = Asking { id: tool_use_id.clone(), tool: tool_name.clone(), input: input.clone(), agent: agent_id };
+                            let call = Asking { id: tool_use_id.clone(), tool: tool_name.clone(), input: input.clone(), agent: agent_id, why: None };
                             let (by_subagent, questions) = (call.agent.is_some(), tool_name == QUESTIONS);
                             let decided = match self.allowed(call) {
                                 Ok(given) => {
@@ -420,11 +420,19 @@ impl Worker<'_> {
     }
 
     /// Whether the user lets `call` run, and what they gave it (Claude Code's questions their answers;
-    /// null otherwise): at once if the session always allows its tool, but for questions, which only
-    /// the user can answer; otherwise the hub asks the pages and decides by a page's answer, however long
+    /// null otherwise): never if the guard refuses it, a Bash command (guard.rs); at once if the session
+    /// always allows its tool, but for questions, which only the user can answer, and a command the
+    /// guard finds risky; otherwise the hub asks the pages and decides by a page's answer, however long
     /// that takes, or until the user stops the turn.
-    fn allowed(&self, call: Asking) -> Result<Value, String> {
-        if call.tool != QUESTIONS && self.app.profile(self.name)?.allow.contains(&call.tool) { return Ok(Value::Null) }
+    fn allowed(&self, mut call: Asking) -> Result<Value, String> {
+        let own = self.app.profile(self.name)?;
+        // a command the guard refuses is denied, saying why; one it finds risky asks, whatever the session allows
+        match guard::judge(&own, &call.tool, &call.input) {
+            Some(v) if v.decision == guard::Decision::Deny => return Err(v.reason()),
+            Some(v) if v.decision == guard::Decision::Ask => call.why = Some(v.reason()),
+            _ => {}
+        }
+        if call.why.is_none() && call.tool != QUESTIONS && own.allow.contains(&call.tool) { return Ok(Value::Null) }
         let (answer, answered) = channel();
         self.tell(Msg::Ask { call, answer });
         answered.recv().unwrap_or_else(|_| Err(DENIED.into()))

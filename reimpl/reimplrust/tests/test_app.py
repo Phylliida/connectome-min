@@ -2505,6 +2505,13 @@ def clauded(tls, ca) -> str:
         if [(who, [b.get('text') or b.get('name') or b['type'] for b in content]) for who, content in log()[before:]] != \
                 [('user', ['background']), ('assistant', ['Agent']), ('user', ['tool_result']), ('assistant', ['Launched.']), ('assistant', ['Got PONG.'])] or len(runs()) != processes + 1:
             raise SystemExit(f'a turn with a subagent in the background logged {log()[before:]}, Claude Code run {len(runs()) - processes} times')
+        call(port, '/api/s/cc/settings', {'allow': ['Edit', 'Bash']})   # the guard: Bash always allowed, yet a destructive command is denied, saying why, and a risky one asks
+        asked = len(seen['asked'])
+        said = say(port, 'cc', 'shell rm -rf ~')[0]
+        risky = say(port, 'cc', 'shell git reset --hard', {'Bash': 'deny'})[0]
+        if not said.startswith('Denied: Blocked by the guard [fs_recursive_delete_protected]') or seen['asked'][asked:] != ['Bash'] \
+                or 'git_reset_hard' not in seen['approvals'][-1].get('why', '') or not risky.startswith('Denied:'):
+            raise SystemExit(f'Claude Code\'s rm -rf ~ came to {said!r}, git reset --hard to {risky!r}, asking {seen["asked"][asked:]}')
         call(port, '/api/s/cc/settings', {'reasoning_effort': 'xhigh'})   # how hard it thinks: Claude Code's --effort
         say(port, 'cc', 'hello with effort')
         efforts = [r['args'][r['args'].index('--effort') + 1] if '--effort' in r['args'] else None for r in runs()[-2:]]
@@ -2533,7 +2540,8 @@ def attached(tls, ca) -> str:
     extension, and the answer says where; a session without a workspace, or a POST without the
     x-connectome header, is refused. In its sandbox, a session reads (never writes) the channels it's in,
     and its own logs once the user lets it, never another session's nor settings.json; its context
-    message says where they are."""
+    message says where they are. The guard, on by default, refuses a destructive command though bash is
+    always allowed, and asks about a risky one, saying why; off, neither."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
     app = launch(root, port, ca)
@@ -2574,6 +2582,22 @@ def attached(tls, ca) -> str:
         context = [words(m) for m in call(port, '/api/s/up/messages') if m['participant'] == 'context'][-1]
         if f'your own logs, in {mine.parent}' not in context or f'{lounge}/posts.jsonl' not in context:
             raise SystemExit(f'the context message says {context!r}')
+        say(port, 'up', 'echo next')
+        say(port, 'up', 'call ' + json.dumps([['bash', {'command': 'rm -rf ~'}]]))   # the guard, on by default: refused though bash is always allowed
+        if not last().startswith('Blocked by the guard [fs_recursive_delete_protected]'):
+            raise SystemExit(f'rm -rf ~ gave {last()!r}')
+        say(port, 'up', 'echo next')
+        asked = len(seen['asked'])
+        say(port, 'up', 'call ' + json.dumps([['bash', {'command': 'git reset --hard'}]]), {'bash': 'deny'})   # risky: asks all the same
+        if seen['asked'][asked:] != ['bash'] or 'git_reset_hard' not in seen['approvals'][-1].get('why', '') or last() != "the user didn't allow this call":
+            raise SystemExit(f'git reset --hard asked {seen["asked"][asked:]}, as {seen["approvals"][-1]}, and gave {last()!r}')
+        say(port, 'up', 'echo next')
+        call(port, '/api/s/up/settings', {'guard': False})
+        asked = len(seen['asked'])
+        say(port, 'up', 'call ' + json.dumps([['bash', {'command': 'git reset --hard 2>&1 | head -c 0'}]]))
+        if seen['asked'][asked:]:
+            raise SystemExit(f'with the guard off, git reset --hard asked {seen["asked"][asked:]}')
+        call(port, '/api/s/up/settings', {'guard': True})
         say(port, 'up', 'echo next')
         call(port, '/api/s/up/settings', {'logs': False})
         say(port, 'up', 'call ' + json.dumps([['bash', {'command': f'cat {mine} 2>&1 | head -c 200'}]]))

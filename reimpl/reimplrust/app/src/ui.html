@@ -1320,6 +1320,7 @@ function SessionForm({ preset }) {
     ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
     <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Claude Code' : 'bash'} in the sandbox</label>
+    <label title="On, each shell command is checked before it runs: a risky one (git reset --hard, a recursive delete outside known-safe paths, a force push) asks you even if the tool is always allowed, and a destructive one (rm -rf ~, DROP TABLE, a download piped into a shell) is refused, the model told why. It reads commands as text, so it catches accidents, not a determined command; the sandbox is what bounds them"><input name="guard" type="checkbox" defaultChecked=${s.guard !== false} /> Guard: risky commands ask, destructive ones are refused</label>
     ${!preset && html`<label title="On, the model has a crontab it edits as a file, and each line's message comes to it at its times, as from cron"><input name="schedule" type="checkbox" defaultChecked=${!!s.schedule} /> Schedule: the model can message itself later</label>`}
     ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
@@ -1593,10 +1594,12 @@ function Card({ call, result, asking, running }) {
   const [head, body] = call ? view(call.input, result) : ['an earlier call'];
   const text = result && said(result), failed = result?.isError ? ' failed' : '';
   const answer = (answer, label) => html`<button data-answer=${answer} onClick=${() => approve(call.id, answer)}>${label}</button>`;
+  const flagged = asking && page.live?.asked.get(call?.id)?.why;   // the guard asks (guard.rs): always allowing the tool wouldn't stop it asking
   return html`<details class=${'tool' + failed} id=${call && 'call-' + call.id} data-kind=${call ? 'tool_use' : 'tool_result'} open=${!result || body?.type === Change}>
     <summary>${head}${result && html`<span class="out"> → ${text.split('\n')[0].slice(0, 100)}</span>`}</summary>
     ${body}
-    ${asking && !result && html`<div class="ask">${answer('allow', 'Allow')}${answer('always', 'Always allow')}${answer('deny', 'Deny')}</div>`}
+    ${flagged && !result && html`<div class="warn guard">⚠ ${flagged}</div>`}
+    ${asking && !result && html`<div class="ask">${answer('allow', 'Allow')}${!flagged && answer('always', 'Always allow')}${answer('deny', 'Deny')}</div>`}
     ${running && !result && html`<div class="running">running…</div>`}
     ${result && html`<pre class=${'result' + failed}>${text}</pre>`}
   </details>`;

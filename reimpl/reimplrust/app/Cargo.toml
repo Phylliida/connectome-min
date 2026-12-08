@@ -12,6 +12,7 @@ libc = "0.2.191"
 open = "5.4.4"
 ring = "0.17.14"
 percent-encoding = "2.3"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 rcgen = "0.14.10"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
