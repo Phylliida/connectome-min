@@ -49,7 +49,10 @@ most once a frame, its finished markdown blocks once. Opening a session shows it
 messages; scrolling up, two views from the top, loads the 200 before them, until the first, so
 they're there before the view gets to them, and the messages in view stay where they are as they go
 in above, even mid-scroll (the browser's scroll anchoring). The log follows a reply only while the
-view is at its end. A tab on each edge of the chat hides the side next to it, or shows it again, as
+view is at its end. The sessions on the left start with Recent, every session the most recently changed first (its log's
+last message), with its workspace and when, 10 at a time (More shows 10 more); then each workspace's,
+newest first too, a fork under its parent and a companion under its session, a session counting as
+changed when any of them did; the list is read again every 20 s while the page shows. A tab on each edge of the chat hides the side next to it, or shows it again, as
 this browser remembers. The page shows the assistant's text as markdown, through marked and then
 DOMPurify, which keeps only the HTML markdown makes, so a reply can neither run code on the page nor
 load anything; its math (`$…$` or `\(…\)` inline, `$$…$$` or `\[…\]` displayed) KaTeX sets in its

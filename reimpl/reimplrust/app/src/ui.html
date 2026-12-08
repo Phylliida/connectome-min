@@ -141,6 +141,7 @@ h2 .add { padding: 0 7px; font-size: 14px; line-height: 20px; color: var(--muted
 .group summary { cursor: pointer; padding: 4px 0; list-style: none; }   /* a click on the header folds its group; no arrow */
 .group summary::-webkit-details-marker { display: none; }
 .group summary small { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#recent .more { margin: 2px 6px 4px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
 
 /* the chat: a line where the speaker changes, then each block a bubble, the user's on the right */
 #chat { display: flex; flex-direction: column; padding: 0; position: relative; grid-column: 2; }
@@ -318,6 +319,7 @@ const page = {
   accompanying: null,                     // the dialog that makes the session's companion, while it's open: {error}
   detail: '',                             // the memory or chunk the pyramid last showed, in the session open
   folded: new Set(),                      // the workspaces whose groups are folded, kept in this browser
+  recent: null,                           // how many of the recent sessions show, past RECENT once More is clicked
   collapsed: new Set(),                   // boards' columns collapsed to their headers, as board/column, kept in this browser
   dragging: null,                         // what's dragged on the board: a task {file, from} or a column {column}
   over: null,                             // the column it's dragged over, and where it would go: {column, side: into, before or after}
@@ -485,19 +487,39 @@ const App = () => {
     ${page.task && html`<${TaskDialog} />`}`;
 };
 
-// the sessions, grouped by workspace (those without one last), a companion in its session's
+// the sessions: the most recently changed first, from every workspace, RECENT at a time (More shows
+// RECENT more); then grouped by workspace (those without one last), a companion in its session's
+const RECENT = 10;
 function Sessions() {
   const workspace = (s) => (s.accompanies ? page.sessions.find((p) => p.name === s.accompanies) ?? s : s).workspace || '';
   const groups = [...new Set(page.sessions.map(workspace))].sort((a, b) => !a - !b || a.localeCompare(b));
-  return html`<div id="sessions">${groups.length ? groups.map((w) => html`<${Group} key=${w} workspace=${w} members=${page.sessions.filter((s) => workspace(s) === w)} />`) : html`<small>No sessions yet.</small>`}</div>`;
+  if (!groups.length) return html`<div id="sessions"><small>No sessions yet.</small></div>`;
+  return html`<div id="sessions"><${Recent} />${groups.map((w) => html`<${Group} key=${w} workspace=${w} members=${page.sessions.filter((s) => workspace(s) === w)} />`)}</div>`;
 }
 
-// a workspace's sessions, a fork under its parent and a companion under its session; its header folds
-// it, as this browser remembers
+// a session's link, `depth` in under its parent, what's beside its name `more`
+const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.name}" class=${s.name === current() ? 'on' : ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}${more}</small></a>`;
+
+// the sessions from every workspace, the most recently changed first, each with its workspace and when;
+// folded as a group is (its key ':recent', which no workspace's path is)
+function Recent() {
+  const shown = page.recent ?? RECENT, sorted = [...page.sessions].sort((a, b) => b.modified - a.modified);
+  const where = (s) => s.workspace ? ' · ' + s.workspace.split(/[\\/]/).filter(Boolean).pop() : '';
+  return html`<details class="group" id="recent" open=${!page.folded.has(':recent')} onToggle=${(e) => fold(':recent', !e.currentTarget.open)}>
+    <summary><b>Recent</b></summary>
+    ${sorted.slice(0, shown).map((s) => sessionLink(s, 0, where(s) + ' · ' + ago(s.modified)))}
+    ${sorted.length > shown && html`<button type="button" class="more" onClick=${() => { page.recent = shown + RECENT; redraw(); }}>More (${sorted.length - shown})</button>`}
+  </details>`;
+}
+
+// a workspace's sessions, a fork under its parent and a companion under its session, the most recently
+// changed first (a session's forks and companion counting as it: an active fork lifts its parent); its
+// header folds it, as this browser remembers
 function Group({ workspace: w, members }) {
   const above = (s) => s.parent?.name ?? s.accompanies, inside = (s) => members.some((m) => m.name === above(s));
-  const link = (s, depth) => html`<a key=${s.name} href="#${s.name}" class=${s.name === current() ? 'on' : ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}</small></a>`;
-  const draw = (parent, depth) => members.filter((s) => (inside(s) ? above(s) : null) === parent).flatMap((s) => [link(s, depth), ...draw(s.name, depth + 1)]);
+  const under = (parent) => members.filter((s) => (inside(s) ? above(s) : null) === parent);
+  const latest = (s) => Math.max(s.modified, ...under(s.name).map(latest));
+  const draw = (parent, depth) => under(parent).map((s) => [s, latest(s)]).sort((a, b) => b[1] - a[1]).flatMap(([s]) => [sessionLink(s, depth), ...draw(s.name, depth + 1)]);
   const title = w ? html`<b>${w.split(/[\\/]/).pop()}</b> · ${members.length}<small>${w}</small>` : html`<b>No workspace</b> · ${members.length}`;
   return html`<details class="group" data-workspace=${w} open=${!page.folded.has(w)} onToggle=${(e) => fold(w, !e.currentTarget.open)}><summary>${title}</summary>${draw(null, 0)}</details>`;
 }
@@ -1319,7 +1341,7 @@ function SessionForm({ preset }) {
     </select></label>`}
     ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
-    <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Claude Code' : 'bash'} in the sandbox</label>
+    <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Put Claude Code in a sandbox' : 'Put bash calls in a sandbox'}</label>
     <label title="On, each shell command is checked before it runs: a risky one (git reset --hard, a recursive delete outside known-safe paths, a force push) asks you even if the tool is always allowed, and a destructive one (rm -rf ~, DROP TABLE, a download piped into a shell) is refused, the model told why. It reads commands as text, so it catches accidents, not a determined command; the sandbox is what bounds them"><input name="guard" type="checkbox" defaultChecked=${s.guard !== false} /> Guard: risky commands ask, destructive ones are refused</label>
     ${!preset && html`<label title="On, the model has a crontab it edits as a file, and each line's message comes to it at its times, as from cron"><input name="schedule" type="checkbox" defaultChecked=${!!s.schedule} /> Schedule: the model can message itself later</label>`}
     ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
@@ -1696,9 +1718,10 @@ const until = (at) => {
   const minutes = Math.round(Math.max(0, at - Date.now() / 1000) / 60), [d, h, m] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60];
   return minutes < 1 ? 'now' : 'in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`);
 };
-const ago = (at) => { const minutes = Math.round((Date.now() / 1000 - at) / 60); return minutes < 1 ? 'just now' : minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`; };
+const ago = (at) => { const minutes = Math.round((Date.now() / 1000 - at) / 60); return minutes < 1 ? 'just now' : minutes < 120 ? `${minutes} min ago` : minutes < 2880 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`; };
 setInterval(() => state?.limits && draw(), 30000);   // the limits' countdowns go on between events
 setInterval(() => page.live?.memory && page.live.phase === 'forming' && redraw(), 1000);   // and a memory's clock
+setInterval(() => document.visibilityState === 'visible' && listSessions().catch(() => {}), 20000);   // other sessions' changes, for Recent and the order
 // what requests cost, in dollars, if their provider said
 const dollars = (used) => !used ? 'none yet' : used.cost == null ? 'not reported' : '$' + used.cost.toFixed(used.cost < 1 ? 4 : 2);
 

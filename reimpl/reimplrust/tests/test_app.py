@@ -2583,6 +2583,9 @@ def attached(tls, ca) -> str:
         if f'your own logs, in {mine.parent}' not in context or f'{lounge}/posts.jsonl' not in context:
             raise SystemExit(f'the context message says {context!r}')
         say(port, 'up', 'echo next')
+        listed = {s['name']: s['modified'] for s in call(port, '/api/sessions')}   # when each last changed: its log's last message, for Recent and the order
+        if not listed['up'] > listed['other'] > 0:
+            raise SystemExit(f'up, which has messages, and other, which has none, last changed at {listed}')
         say(port, 'up', 'call ' + json.dumps([['bash', {'command': 'rm -rf ~'}]]))   # the guard, on by default: refused though bash is always allowed
         if not last().startswith('Blocked by the guard [fs_recursive_delete_protected]'):
             raise SystemExit(f'rm -rf ~ gave {last()!r}')

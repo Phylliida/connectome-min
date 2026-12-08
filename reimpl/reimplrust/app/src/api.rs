@@ -444,9 +444,17 @@ fn sessions(app: &App) -> Value {
             let (s, own) = (app.session(name), app.profile(name).ok());
             let workspace = own.as_ref().and_then(|p| p.workspace.as_ref()).map(|w| w.to_string_lossy().into_owned());
             let (companion, accompanies) = own.map_or((None, None), |p| (p.companion, p.accompanies));
-            obj! {"name" => name.as_str(), "messages" => s.count("messages"), "parent" => parent(&s), "workspace" => workspace, "companion" => companion, "accompanies" => accompanies}
+            obj! {"name" => name.as_str(), "messages" => s.count("messages"), "modified" => modified(&app.root.join(name)), "parent" => parent(&s), "workspace" => workspace, "companion" => companion, "accompanies" => accompanies}
         })).unwrap_or_else(|why| obj! {"name" => name.as_str(), "messages" => 0, "broken" => said(why)})
     }).collect())
+}
+
+/// When a session last changed, in seconds since 1970: its log's last message (its directory's making,
+/// for one that has none of its own yet, as a new fork), not its settings or draft.
+fn modified(dir: &Path) -> f64 {
+    let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let when = at(&dir.join("messages.jsonl")).or_else(|| at(dir));
+    when.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// The session a fork was made from, and at which message.
