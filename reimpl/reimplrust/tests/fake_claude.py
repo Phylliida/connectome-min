@@ -14,6 +14,10 @@ step it's on (a call's result), or as a turn of its own once the turn's reply is
 - 'question': two questions (AskUserQuestion, one of them multiSelect), whose result is what the answer
   gave, told as Claude Code tells it ("The user answered: …"), or the denial; its reply says it;
 - 'hang': text, then nothing, as a turn the user will stop;
+- 'background': a subagent launched in the background (Agent), its result that it was launched, and
+  text, its result ending the turn; then, 1.5 s on, the task done and a turn of its own on what it
+  came to, as Claude Code 2.1 runs one while its input is open (background_tasks_changed,
+  task_started, task_notification, then a new init and a reply);
 - 'post CHANNEL TEXT': a call to message_channel on the MCP server named connectome in its --mcp-config,
   over HTTP as Claude Code's client speaks to one (initialize, the initialized notification, tools/list,
   tools/call), asked about unless --allowedTools names it; its result the server's, its reply the
@@ -349,6 +353,24 @@ while (message := waiting.pop(0) if waiting else inbox.get()) is not None:
              'parent_tool_use_id': None, 'session_id': session})
         start(1200)
         said = f'Listed {listed}, initialized {initialized}.'
+        streamed(0, {'type': 'text', 'text': said}, [said])
+    elif text == 'background':
+        task = {'task_id': 'a1', 'task_type': 'local_agent', 'subagent_type': 'general-purpose', 'description': 'Reply PONG'}
+        streamed(0, {'type': 'tool_use', 'id': 'toolu_bg', 'name': 'Agent', 'input': {'prompt': 'say PONG', 'run_in_background': True}}, ['{"prompt": "say PONG", "run_in_background": true}'])
+        say({'type': 'system', 'subtype': 'background_tasks_changed', 'tasks': [task], 'session_id': session})
+        say({'type': 'system', 'subtype': 'task_started', 'task_id': 'a1', 'tool_use_id': 'toolu_bg', 'is_backgrounded': True, 'session_id': session})
+        say({'type': 'user', 'message': {'role': 'user', 'content': [{'tool_use_id': 'toolu_bg', 'type': 'tool_result', 'content': [{'type': 'text', 'text': 'Async agent launched successfully.'}]}]},
+             'parent_tool_use_id': None, 'session_id': session})
+        start(1200)
+        streamed(0, {'type': 'text', 'text': 'Launched.'}, ['Launched.'])
+        say({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'Launched.', 'session_id': session, 'total_cost_usd': 0.01,
+             'usage': {'input_tokens': 10, 'cache_read_input_tokens': 5, 'cache_creation_input_tokens': 0, 'output_tokens': 7}})
+        time.sleep(1.5)
+        say({'type': 'system', 'subtype': 'task_notification', 'task_id': 'a1', 'tool_use_id': 'toolu_bg', 'status': 'completed', 'session_id': session})
+        say({'type': 'system', 'subtype': 'background_tasks_changed', 'tasks': [], 'session_id': session})
+        say({'type': 'system', 'subtype': 'init', 'session_id': session, 'claude_code_version': 'fake', 'tools': ['Bash', 'Write']})
+        start(1300)
+        said = 'Got PONG.'
         streamed(0, {'type': 'text', 'text': said}, [said])
     elif text == 'hang':
         streamed(0, {'type': 'text', 'text': 'Working'}, ['Working'])

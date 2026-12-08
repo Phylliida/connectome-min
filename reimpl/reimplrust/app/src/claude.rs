@@ -22,7 +22,9 @@
 //! Code's result, whose cost joins the session's costs. What the user, the session's partner, a channel
 //! or a board says meanwhile goes to Claude Code at once, which takes it in after the step it's on (a
 //! call's result), or once its reply is done, as a turn of its own in the same run; it echoes each as
-//! it does, and the log has it there, so the turn ends once Claude Code has taken in all it was told.
+//! it does, and the log has it there, so the turn ends once Claude Code has taken in all it was told,
+//! and once the tasks it runs in the background (a subagent, a command) have ended, each in a turn of
+//! its own on what it came to, since they end with Claude Code.
 //! Claude Code keeps the conversation (its session, ID, in ~/.claude), so each turn starts it again,
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
@@ -81,7 +83,7 @@ pub fn command(app: &App, name: &str) -> Result<Option<Vec<String>>, String> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Said {
-    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String, #[serde(default)] tools: Vec<String> },
+    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String, #[serde(default)] tools: Vec<String>, #[serde(default)] tasks: Vec<Value> },
     StreamEvent { event: Value, parent_tool_use_id: Option<String> },
     Assistant { message: Message, parent_tool_use_id: Option<String> },
     User { message: Message, parent_tool_use_id: Option<String>, #[serde(default, rename = "isReplay")] is_replay: bool },
@@ -191,6 +193,7 @@ impl Worker<'_> {
         let (mut last_prompt, mut unlearnt) = (None, None); // the latest request's prompt, and it until a compile learns from it
         let mut limits = None; // the plan's, as Claude Code said them
         let mut requests = VecDeque::new(); // Claude Code's requests the gateway holds until they're compiled
+        let mut background = 0; // the tasks Claude Code runs in the background (subagents, commands), which outlive its reply
         let turn_text = message["content"][0]["text"].as_str().unwrap_or("").to_string();
         let ended = match started { Err(e) => Err(format!("telling Claude Code what was said: {e}")), Ok(()) => 'turn: loop {
             if self.stopped() { break Err(STOPPED.into()) }
@@ -236,7 +239,8 @@ impl Worker<'_> {
                 Err(e) => break Err(format!("Claude Code {version} wrote a line connectome-web can't read ({e}): {}", line.chars().take(300).collect::<String>())),
             };
             match said {
-                Said::System { subtype, claude_code_version, tools } if subtype == "init" => {
+                Said::System { subtype, tasks, .. } if subtype == "background_tasks_changed" => background = tasks.len(),
+                Said::System { subtype, claude_code_version, tools, .. } if subtype == "init" => {
                     version = claude_code_version;
                     // Claude Code has started the session: later turns resume it; and the tools it has, which the page offers to allow
                     let mut kept = obj! {};
@@ -323,8 +327,10 @@ impl Worker<'_> {
                     let used = Usage { cost: total_cost_usd, input: prompts, cached: usage.cache_read_input_tokens, output: usage.output_tokens };
                     if let Some(spent) = costs::spend(&self.s, For::Reply, used, last_prompt, limits.clone(), vec![]) { self.event(Event::Spent(spent)) }
                     if is_error { break Err(result.unwrap_or(subtype)) }
-                    // what Claude Code was told after its reply ends it takes in next, as a turn of its own in the same run
-                    if told.iter().all(|t| t.logged) { break Ok(()) }
+                    // what Claude Code was told after its reply ends it takes in next, as a turn of its own in the same run; and
+                    // a task it runs in the background ends in a turn of its own too, on what the task came to, so the run
+                    // goes on till none is left (closing its input would end them)
+                    if told.iter().all(|t| t.logged) && background == 0 { break Ok(()) }
                 }
                 _ => {}
             }

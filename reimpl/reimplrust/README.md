@@ -477,7 +477,9 @@ far as it came. What the user says while a turn runs, and what a companion, a ch
 tells the session, goes to Claude Code at once (`--replay-user-messages`): the user's shows above the
 message box as "with Claude Code" until Claude Code takes it in, after the step it's on (a call's
 result), or, once its reply is done, as a turn of its own in the same run; it echoes each as it does,
-and the log has it there. The turn ends once Claude Code has taken in all it was told; what a stopped
+and the log has it there. The turn ends once Claude Code has taken in all it was told, and once the tasks it runs in the
+background (a subagent, a command; `background_tasks_changed`) have ended, each in a turn of its own
+on what it came to, since closing Claude Code's input would end them; what a stopped
 turn's Claude Code hadn't taken in is the next turn. A Claude Code session's memories form after its
 turns, each written by a run of Claude Code of its own (`app/src/claude_memory.rs`), on the session's
 model (or `config.compression_model`), so they're the same model's: no tools (`--tools ""`), Claude

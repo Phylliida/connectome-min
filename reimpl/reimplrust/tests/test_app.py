@@ -2333,7 +2333,8 @@ def clauded(tls, ca) -> str:
     session's thread, which would fold them, waits on the run), told the library's request as a transcript
     (calls and results written out), its reasoning left out of the memory. A stopped turn ends at once, its reply as
     far as it came in the log, and what Claude Code hadn't taken in yet is the next turn. A Claude Code session can't fork, have a companion, or go on without a
-    message."""
+    message. A subagent Claude Code runs in the background keeps the turn, and Claude Code, going till
+    its turn on what the subagent came to has ended."""
     streamed.set()   # the upstream answers at once: this part has its own process, so the gateway part waits as before
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls, Upstream)
@@ -2499,6 +2500,11 @@ def clauded(tls, ca) -> str:
                 or 'channels #lounge (at most 5 posts a day): mcp__connectome__message_channel posts there.' not in system:
             raise SystemExit(f'Claude Code\'s post was logged as {posted}, its system prompt appended {system!r}')
         call(port, '/api/s/cc/channel', {'channel': 'lounge', 'leave': True})
+        before, processes = len(log()), len(runs())   # a subagent in the background: the turn goes on, Claude Code running, till its turn on what the subagent came to
+        say(port, 'cc', 'background')
+        if [(who, [b.get('text') or b.get('name') or b['type'] for b in content]) for who, content in log()[before:]] != \
+                [('user', ['background']), ('assistant', ['Agent']), ('user', ['tool_result']), ('assistant', ['Launched.']), ('assistant', ['Got PONG.'])] or len(runs()) != processes + 1:
+            raise SystemExit(f'a turn with a subagent in the background logged {log()[before:]}, Claude Code run {len(runs()) - processes} times')
         call(port, '/api/s/cc/settings', {'reasoning_effort': 'xhigh'})   # how hard it thinks: Claude Code's --effort
         say(port, 'cc', 'hello with effort')
         efforts = [r['args'][r['args'].index('--effort') + 1] if '--effort' in r['args'] else None for r in runs()[-2:]]
