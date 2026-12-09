@@ -295,6 +295,14 @@ the hub alone writes both. A fork, and a new companion, are in no channel. Sessi
 beyond what they hear, but a session in a channel reads its posts.jsonl, read-only in its sandbox, as its context says. A Claude Code session posts with the same tool, which this server serves it as
 an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the channels it's in.
 
+A workspace's files come at their own paths (`app/src/files.rs`): a link a model writes to
+`/home/me/project/README.md:271` opens the file at that line (numbered, the line marked), an HTML
+file opens as a page with what it loads beside it, and a folder lists what's in it. Only a file in
+some session's workspace, links resolved, comes; any other path is not found, whether it exists or
+not. Each comes sandboxed (`Content-Security-Policy: sandbox`, without `allow-same-origin`), so a
+page's scripts run in an origin of their own and can't use this server's API, as a page a model
+wrote mustn't approve its own calls.
+
 The guard (`app/src/guard.rs`) checks each shell command before it runs, bash's and Claude Code's
 Bash (a subagent's too), with a session's `guard` on (its settings panel; on unless the file says
 otherwise). A risky one (`git reset --hard`, a force push to a branch, a recursive delete outside

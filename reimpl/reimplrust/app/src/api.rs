@@ -4,7 +4,7 @@
 //! carry an x-connectome header (another site's page can't send one without a CORS preflight, which
 //! this server never approves), since a POST can change where the key goes.
 
-use crate::{boards, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
+use crate::{files, boards, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
 use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
@@ -118,6 +118,8 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
             None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification
         },
         (_, ["mcp", _]) => return fail(&mut stream, "405 Method Not Allowed", "the session's MCP server takes only POSTs"),
+        // any other path is a file of a session's workspace, at its own path (files.rs)
+        ("GET", [first, ..]) if !["api", "gateway", "mcp"].contains(first) => return files::serve(app, path, target.split_once('?').map_or("", |(_, q)| q), &mut stream),
         _ => {}
     }
     // a route that panics (a session's files the library can't read, as a hand can leave them) fails

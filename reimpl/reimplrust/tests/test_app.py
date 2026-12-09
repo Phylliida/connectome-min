@@ -45,6 +45,7 @@ import base64
 import datetime
 import hashlib
 import itertools
+import http.client
 import json
 import multiprocessing
 import os
@@ -376,6 +377,16 @@ def free_port() -> int:
                 return port
             except OSError:
                 continue
+
+
+def fetched(port, path):
+    """A GET of `path` as it is, a redirect not followed: its status, headers and body as text."""
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    connection.request('GET', path, headers={'Host': f'127.0.0.1:{port}'})
+    response = connection.getresponse()
+    body = response.read().decode('utf-8', 'replace')
+    connection.close()
+    return response.status, {k.lower(): v for k, v in response.getheaders()}, body
 
 
 def call(port, path, body=None):
@@ -2541,7 +2552,8 @@ def attached(tls, ca) -> str:
     x-connectome header, is refused. In its sandbox, a session reads (never writes) the channels it's in,
     and its own logs once the user lets it, never another session's nor settings.json; its context
     message says where they are. The guard, on by default, refuses a destructive command though bash is
-    always allowed, and asks about a risky one, saying why; off, neither."""
+    always allowed, and asks about a risky one, saying why; off, neither. A workspace's files come at
+    their own paths, sandboxed, a :N link at its line, a folder listed, and nothing outside a workspace."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls)
     app = launch(root, port, ca)
@@ -2583,6 +2595,27 @@ def attached(tls, ca) -> str:
         if f'your own logs, in {mine.parent}' not in context or f'{lounge}/posts.jsonl' not in context:
             raise SystemExit(f'the context message says {context!r}')
         say(port, 'up', 'echo next')
+        Path(work, 'notes.md').write_text('one\ntwo <b>\nthree\n')   # a workspace's files at their own paths: a page sandboxed, a file at a line, a folder listed
+        Path(work, 'page.html').write_text('<script src="app.js"></script>')
+        Path(work, 'app.js').write_text('document.title = "ran"')
+        Path(work, 'odd name %.txt').write_text('odd')
+        os.symlink(root, os.path.join(work, 'out'))
+        status, headers, body = fetched(port, f'{work}/page.html')
+        policy = headers.get('content-security-policy', '')
+        if status != 200 or not headers['content-type'].startswith('text/html') or 'sandbox' not in policy or 'allow-same-origin' in policy:
+            raise SystemExit(f'a workspace\'s page came as {status} {headers}')
+        for asked in ['notes.md:2', 'notes.md:2:7']:
+            status, headers, _ = fetched(port, f'{work}/{asked}')
+            if status != 302 or headers['location'] != urllib.parse.quote(f'{work}/notes.md') + '?line=2#L2':
+                raise SystemExit(f'{asked} came as {status} {headers}')
+        status, headers, body = fetched(port, urllib.parse.quote(f'{work}/notes.md') + '?line=2')
+        if status != 200 or '<tr id="L2" class="at">' not in body or 'two &lt;b&gt;' not in body:
+            raise SystemExit(f'notes.md at line 2 came as {status}: {body[:300]}')
+        if fetched(port, urllib.parse.quote(f'{work}/odd name %.txt'))[2] != 'odd' or 'notes.md' not in fetched(port, work)[2]:
+            raise SystemExit('a file with an odd name, or the workspace\'s listing, didn\'t come')
+        for outside in [f'{root}/settings.json', f'{work}/../{os.path.basename(root)}/settings.json', f'{work}/out/settings.json', '/etc/hostname', f'{work}/missing.txt']:
+            if (status := fetched(port, urllib.parse.quote(outside))[0]) != 404:
+                raise SystemExit(f'{outside}, outside every workspace or missing, came as {status}')
         listed = {s['name']: s['modified'] for s in call(port, '/api/sessions')}   # when each last changed: its log's last message, for Recent and the order
         if not listed['up'] > listed['other'] > 0:
             raise SystemExit(f'up, which has messages, and other, which has none, last changed at {listed}')

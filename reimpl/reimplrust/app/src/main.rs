@@ -19,6 +19,7 @@ mod api;
 mod boards;
 mod chatgpt;
 mod responses;
+mod files;
 mod guard;
 mod schedules;
 mod share;
