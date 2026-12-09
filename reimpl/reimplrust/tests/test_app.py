@@ -2851,9 +2851,10 @@ def folded(tls, ca) -> str:
     written), which Model takes; what goes ahead changes only as the context folds, smaller, as a
     change costs the cache and the reasoning; what the log doesn't have of the messages folded, Claude Code's
     reminders and its system messages (not one that tells of a message said mid-turn, which the
-    log has), goes ahead of the memories; what goes before Claude Code's messages changes only at a turn's start,
-    never during a turn's calls. A turn that brings the context past fold_above before the memories it
-    takes have formed waits for them, Claude Code's request held. The prompts the requests had calibrate
+    log has), goes ahead of the memories; a request past fold_above folds during a turn's calls too, as at
+    its start, memories forming between its steps, Claude Code's next request held for them, even when a
+    result is big enough to be in the newest memory itself (the memory before it then goes ahead, and
+    Claude Code's messages hold the rest). The prompts the requests had calibrate
     the compiles. Claude Code runs with its own compaction off, and the log has every message."""
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls, Model)
@@ -2888,7 +2889,7 @@ def folded(tls, ca) -> str:
             raise SystemExit(f'the model refused {seen["problems"][:1]}; Claude Code sent {len(sent)} requests, the model got {len(modeled)}')
         bare = lambda messages: [{**m, 'content': [b for b in content(m) if b['type'] != 'thinking']} for m in messages]
         label = json.loads(Path(root, 'settings.json').read_text())['presets']['default']['config']['summary_label']
-        first, ahead, kept = None, None, 0
+        first, ahead, kept, midturn, taken = None, None, 0, 0, 0
         for n, (claude, got) in enumerate(zip(sent, modeled)):
             mine, theirs = claude['body']['messages'], got['messages']
             if not any(b.get('text') == label for b in content(theirs[0])):   # the Context Manager's question: folded
@@ -2907,11 +2908,10 @@ def folded(tls, ca) -> str:
                     or any(b['type'] == 'tool_result' for b in content(mine[cut])) or any(b['type'] == 'thinking' for m in before for b in content(m)):
                 raise SystemExit(f'request {n} folded as {json.dumps(before)[:600]}, then Claude Code\'s from {json.dumps(mine[cut])[:200]}')
             starts = not any(b['type'] == 'tool_result' for b in content(next(m for m in reversed(mine) if m['role'] != 'system')))
-            if before != ahead and ahead is not None and not starts:
-                raise SystemExit(f'what goes before Claude Code\'s messages changed during a turn, at request {n}')
-            if before != ahead and len(json.dumps(got)) >= len(json.dumps(modeled[n - 1])):   # a fold, not an unfold as calibration moves
-                raise SystemExit(f'what goes before Claude Code\'s messages changed at request {n}, which is no smaller than the one before')
-            ahead = before
+            midturn += before != ahead and ahead is not None and not starts   # a fold during a turn's calls, past fold_above as at its start
+            if before != ahead and ahead is not None and cut <= taken:   # a fold, taking more of Claude Code's messages, not an unfold as calibration moves
+                raise SystemExit(f'what goes before Claude Code\'s messages changed at request {n}, taking them up from their {cut}th, not past their {taken}th')
+            ahead, taken = before, cut
             for i, m in enumerate(mine[cut:]):   # reasoning that's still the conversation's stays
                 at = len(before) + i
                 for b in content(m):
@@ -2919,8 +2919,8 @@ def folded(tls, ca) -> str:
                     if still and b not in content(theirs[at]):
                         raise SystemExit(f'request {n} left out reasoning that was still the conversation\'s, of message {cut + i}')
                     kept += still
-        if first is None or kept == 0:
-            raise SystemExit(f'the context never folded (first folded request {first}), or no reasoning was kept after a fold ({kept})')
+        if first is None or kept == 0 or midturn == 0:
+            raise SystemExit(f'the context never folded (first folded request {first}), no reasoning was kept after a fold ({kept}), or none folded mid-turn ({midturn})')
         if len(modeled[first]['messages']) >= len(sent[first]['body']['messages']) or len(json.dumps(modeled[first])) >= len(json.dumps(modeled[first - 1])):
             raise SystemExit(f'the first fold, of request {first}, made it no smaller')
         memories = [json.loads(line)['at'] for line in Path(work, 'claude-memories.jsonl').read_text().splitlines()]   # each run's request answered, not held (claude part)
@@ -2935,7 +2935,7 @@ def folded(tls, ca) -> str:
         logged = [words(m) for m in call(port, '/api/s/cf/messages') if m['participant'] == 'user' and words(m)]
         if logged != said or not Path(root, 'cf', 'prefixes.jsonl').exists():
             raise SystemExit(f'the log has {len(logged)} of the {len(said)} messages said, or no record of what went ahead')
-        return f'{len(sent)} Claude Code requests, folded from the {first + 1}th, {len(held)} held while memories formed, {kept} reasoning blocks kept after folds'
+        return f'{len(sent)} Claude Code requests, folded from the {first + 1}th, {midturn} mid-turn, {len(held)} held while memories formed, {kept} reasoning blocks kept after folds'
     finally:
         app.terminate()
         mock.shutdown()

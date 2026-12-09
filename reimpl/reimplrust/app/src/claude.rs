@@ -29,7 +29,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{api::brief, boards, channels, claude_fold, claude_mcp, context, guard, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{work::Setup, api::brief, boards, channels, claude_fold, claude_mcp, context, guard, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -168,7 +168,9 @@ impl Worker<'_> {
         args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]);
         // its requests name the session, so the gateway folds them (claude_fold.rs); its own compaction off
         let headers = format!("x-connectome: 1\nx-connectome-session: {}", self.name);
-        let mut claude = self.start_claude(command, &args, &[("ANTHROPIC_CUSTOM_HEADERS", headers), ("DISABLE_COMPACT", "1".into())])?;
+        // a request the gateway holds while memories form (claude_fold.rs) waits for them: an hour, not Claude Code's 10 minutes
+        let env = [("ANTHROPIC_CUSTOM_HEADERS", headers), ("DISABLE_COMPACT", "1".into()), ("API_TIMEOUT_MS", "3600000".into())];
+        let mut claude = self.start_claude(command, &args, &env)?;
         // 2) what was said, then what Claude Code says, until its result
         let initialize = obj! {"type" => "control_request", "request_id" => "initialize", "request" => obj! {"subtype" => "initialize"}};
         let mut first = told_line(message);
@@ -287,6 +289,9 @@ impl Worker<'_> {
                     if !boards.is_empty() { // what its calls changed on its boards is its doing
                         self.app.hub.send(Routed::Stepped(self.name.into())).expect("the hub runs");
                     }
+                    // memories form between steps, as a step's do, so a fold past fold_above has them (claude_fold.rs);
+                    // Claude Code's next request waits for them in the gateway
+                    if let Ok(setup) = Setup::new(self.app, self.name) { self.form(&setup); }
                 }
                 Said::ControlRequest { request_id, request } => {
                     self.log_reply(&mut reply); // the call Claude Code asks about is in the log, where the pages answer it

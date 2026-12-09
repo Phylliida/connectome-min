@@ -120,7 +120,7 @@ struct Summarizer<'a, 'w> {
 
 /// What forming memories came to: one formed (or a stub), none could, a reply without a memory in it or
 /// a refusal (why), or a call that failed (why).
-enum Formed {
+pub(crate) enum Formed {
     Memory,
     Nothing,
     Unused(String),
@@ -741,7 +741,7 @@ impl Worker<'_> {
     }
 
     /// Memories form (memory::drive), the pages told while they do; none once the turn is stopped.
-    fn form(&self, setup: &Setup) -> Formed {
+    pub(crate) fn form(&self, setup: &Setup) -> Formed {
         if self.stopped() { return Formed::Nothing }
         self.event(Event::Forming(true));
         let tried = self.s.count("attempts");

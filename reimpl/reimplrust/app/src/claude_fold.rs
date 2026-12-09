@@ -6,8 +6,8 @@
 //! place of the messages of Claude Code's that part holds, then Claude Code's own messages as they are,
 //! from where they take up the log (kept_from): so its system prompt, tools, reminders and the system
 //! messages it adds mid-session, which the log doesn't have, go as Claude Code sent them, and what of
-//! those its folded messages held goes ahead of the memories. A request folds at a turn's start;
-//! mid-turn, only once the context wouldn't fit otherwise; and what goes ahead changes only as it folds.
+//! those its folded messages held goes ahead of the memories. A request folds past fold_above, at a
+//! turn's start or mid-turn, as a step's does; and what goes ahead changes only as it folds.
 //!
 //! A reasoning block a request carries back is bound by its signature to the messages before it, as
 //! they were when it was written (Claude's preserved thinking: an edit before it is a 400), so each
@@ -37,28 +37,34 @@ impl Worker<'_> {
             }
         }
         setup.overhead = density_tokens(&json::to_string(&body["system"])) + density_tokens(&json::to_string(&body["tools"])) + unlogged;
-        // 1) the context, folding past fold_above at a turn's start, and mid-turn only once it wouldn't fit
-        let fold_above = if starts_turn(messages) { setup.settings.fold_above } else { f64::INFINITY };
-        let turns = self.compile(&setup, reported, fold_above)?;
+        // 1) the context, folding past fold_above, mid-turn too, as a step's does, as many memories forming first as
+        //    that takes, so a long turn never gets past it (Claude Code's own messages since its last memory stay)
+        let turns = self.compile(&setup, reported, setup.settings.fold_above)?;
         if let Some(fold) = costs::fold(&self.s) { self.event(Event::Fold(fold)) }
-        // 2) the part of it up to its last memory, and where Claude Code's messages take up the log after it
+        // 2) the part of it up to its last memory, and where Claude Code's messages take up the log after it; if
+        //    that memory holds the newest messages too (a result past recent_window_tokens closes a chunk with all
+        //    before it), so none is left after it, up to the memory before, Claude Code's messages holding the rest
+        //    as they are; and with no memory before, none goes ahead (what went ahead before changed, so its
+        //    reasoning goes, step 3)
         let remembered = |t: &Turn| t.content.iter().any(|b| matches!(&b.at, At::Disk(file, ..) if file.starts_with("layer")));
-        let (ahead, cut) = match turns.iter().rposition(remembered) {
-            None => (&turns[..0], 0),
-            Some(last) => {
-                let n = self.s.count("messages");
-                let mut from = n;
-                for b in turns[last + 1..].iter().flat_map(|t| &t.content) {
-                    if let At::Disk(file, i, ..) = &b.at && file == "messages" { from = from.min(*i) }
-                }
-                let logged: Vec<Value> = if from < n { self.s.span("messages", from, n - 1).collect() } else { vec![] };
-                let Some(cut) = kept_from(&logged, messages) else {
-                    eprintln!("{}: Claude Code's request has none of the log's messages from {from} on, so it goes unfolded", self.name);
-                    return Ok(None);
-                };
-                (&turns[..=last], cut)
+        let memories: Vec<usize> = (0..turns.len()).filter(|&i| remembered(&turns[i])).collect();
+        let n = self.s.count("messages");
+        // the first of the log's messages a turn holds: a message's own, or the first a memory stands for
+        let first = |t: &Turn| t.content.iter().filter_map(|b| match &b.at {
+            At::Disk(file, i, ..) if file == "messages" => Some(*i),
+            At::Disk(file, i, ..) if file.starts_with("layer") => self.s.read(file, *i)["first"].as_u64(),
+            _ => None,
+        }).min();
+        let mut taken = None;
+        for &last in memories.iter().rev() {
+            let from = turns[last + 1..].iter().filter_map(first).min().unwrap_or(n);
+            let logged: Vec<Value> = if from < n { self.s.span("messages", from, n - 1).collect() } else { vec![] };
+            if let Some(cut) = kept_from(&logged, messages) {
+                taken = Some((&turns[..=last], cut));
+                break;
             }
-        };
+        }
+        let (ahead, cut) = taken.unwrap_or((&turns[..0], 0));
         // 3) the reasoning Claude Code's messages hold from before what goes ahead of them last changed: a change
         //    is recorded with the newest reasoning block they had then (or again, if that has gone), and the reasoning
         //    goes from its message and those before it
@@ -163,13 +169,6 @@ fn kept_from(logged: &[Value], messages: &[Value]) -> Option<usize> {
     Some(cut)
 }
 
-/// Whether a request starts a turn: its last message but Claude Code's system ones is the user's,
-/// not a call's results.
-fn starts_turn(messages: &[Value]) -> bool {
-    let last = messages.iter().rev().find(|m| m["role"] != "system");
-    last.is_some_and(|m| m["role"] == "user" && !m["content"].arr().iter().any(|b| b.kind() == "tool_result"))
-}
-
 /// Whether a message of Claude Code's says `text`: a text block of it, or its text, is it, or ends with
 /// it on a line of its own, as a message the user sends mid-turn does in the system message Claude
 /// Code wraps it in ("The user sent a new message while you were working:\nTEXT").
@@ -272,14 +271,5 @@ mod tests {
         // the same said twice in a row, each its own message of Claude Code's
         let twice = [sent("user", vec![text("yes")].into()), sent("user", vec![text("yes")].into())];
         assert_eq!(kept_from(&[logged("user", vec![text("yes")]), logged("user", vec![text("yes")])], &twice), Some(0));
-    }
-
-    #[test]
-    fn a_turn_starts_with_what_the_user_says() {
-        let results = sent("user", vec![obj! {"type" => "tool_result", "tool_use_id" => "a", "content" => "ok"}].into());
-        let said = sent("user", vec![text("go")].into());
-        let system = sent("system", "# MCP Server Instructions".into());
-        assert!(starts_turn(&[said.clone()]) && starts_turn(&[said.clone(), system.clone()]));
-        assert!(!starts_turn(&[said, sent("assistant", vec![call("a")].into()), results.clone(), system]) && !starts_turn(&[results]));
     }
 }

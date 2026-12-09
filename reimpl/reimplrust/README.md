@@ -505,8 +505,9 @@ result), or, once its reply is done, as a turn of its own in the same run; it ec
 and the log has it there. The turn ends once Claude Code has taken in all it was told, and once the tasks it runs in the
 background (a subagent, a command; `background_tasks_changed`) have ended, each in a turn of its own
 on what it came to, since closing Claude Code's input would end them; what a stopped
-turn's Claude Code hadn't taken in is the next turn. A Claude Code session's memories form after its
-turns, each written by a run of Claude Code of its own (`app/src/claude_memory.rs`), on the session's
+turn's Claude Code hadn't taken in is the next turn. A Claude Code session's memories form between the
+steps of its turns, as a step's do (Claude Code's next request waiting for them in the gateway, which is
+why it runs with `API_TIMEOUT_MS` an hour, past its 10 minutes), and after its turns, each written by a run of Claude Code of its own (`app/src/claude_memory.rs`), on the session's
 model (or `config.compression_model`), so they're the same model's: no tools (`--tools ""`), Claude
 Code's least system prompt (`--system-prompt ""`), no session kept (`--no-session-persistence`), and
 the memory's max tokens (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), in the session's sandbox and through the
@@ -535,8 +536,11 @@ messages it adds mid-session, which the log doesn't have, go as it sent them. Wh
 messages hold that the log doesn't, so no memory does, goes ahead of the memories: the reminders it
 began its session with (CLAUDE.md, the user's context) and its system messages (where it runs, its MCP
 servers' instructions, tools it added or took away, its effort), but those that tell of a message said
-mid-turn, which the log has. A request folds at a turn's start; mid-turn only once the context
-wouldn't fit the window otherwise; and what goes ahead of Claude Code's messages changes only as it
+mid-turn, which the log has. A request folds past `fold_above`, at a turn's start or mid-turn, as a
+step's does, so a long turn never gets past it; if the newest memory holds the newest messages too (a
+result bigger than the raw tail closes a chunk with all before it), the memory before it goes ahead
+instead, or none, Claude Code's messages holding the rest. The Messages API takes a mid-turn fold whose
+current tool loop has lost its reasoning (tried on Sonnet 5.5, thinking adaptive, 2026-12-08); and what goes ahead of Claude Code's messages changes only as it
 folds (compile never unfolds a context), since every change
 costs the cache and the reasoning: a reasoning block a request carries back is bound by its signature
 to what came before it (Claude's preserved thinking: an edit there is a 400), so after each change the
