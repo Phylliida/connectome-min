@@ -168,8 +168,11 @@ impl Worker<'_> {
         args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]);
         // its requests name the session, so the gateway folds them (claude_fold.rs); its own compaction off
         let headers = format!("x-connectome: 1\nx-connectome-session: {}", self.name);
-        // a request the gateway holds while memories form (claude_fold.rs) waits for them: an hour, not Claude Code's 10 minutes
-        let env = [("ANTHROPIC_CUSTOM_HEADERS", headers), ("DISABLE_COMPACT", "1".into()), ("API_TIMEOUT_MS", "3600000".into())];
+        // a request the gateway holds while memories form (claude_fold.rs) waits for them: an hour, not Claude Code's 10 minutes;
+        // and Claude Code never refuses a request as too long itself, judging by the prompt it last heard of (before a
+        // fold, past its model's window, it would refuse every one, so none reached the gateway to fold): the window
+        // is the session's, and the API's own limit stands
+        let env = [("ANTHROPIC_CUSTOM_HEADERS", headers), ("DISABLE_COMPACT", "1".into()), ("API_TIMEOUT_MS", "3600000".into()), ("CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE", "1000000000".into())];
         let mut claude = self.start_claude(command, &args, &env)?;
         // 2) what was said, then what Claude Code says, until its result
         let initialize = obj! {"type" => "control_request", "request_id" => "initialize", "request" => obj! {"subtype" => "initialize"}};

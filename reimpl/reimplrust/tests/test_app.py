@@ -2928,8 +2928,8 @@ def folded(tls, ca) -> str:
         if not held or any(n < first or len(json.dumps(modeled[n])) >= len(json.dumps(sent[n]['body'])) for n in held):
             raise SystemExit(f'no request waited for the memories its fold took, or one that waited went unfolded: {held}, folded from {first}')
         runs = [json.loads(line) for line in Path(work, 'claude-runs.jsonl').read_text().splitlines()]
-        if {r['compact'] for r in runs} != {'1'}:
-            raise SystemExit(f'Claude Code ran with DISABLE_COMPACT {[r["compact"] for r in runs]}')
+        if {r['compact'] for r in runs} != {'1'} or {r['blocking'] for r in runs if r['args'][-2] in ('--session-id', '--resume')} != {'1000000000'}:   # its own refusal of a long prompt off too
+            raise SystemExit(f'Claude Code ran with DISABLE_COMPACT {[r["compact"] for r in runs]}, CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE {[r["blocking"] for r in runs]}')
         if abs(call(port, '/api/s/cf')['multiplier'] - 1) < 0.05:   # Model's prompts are a quarter of a request's bytes, which the library prices higher
             raise SystemExit(f'the price multiplier learnt nothing from the requests\' prompts: {call(port, "/api/s/cf")["multiplier"]}')
         logged = [words(m) for m in call(port, '/api/s/cf/messages') if m['participant'] == 'user' and words(m)]

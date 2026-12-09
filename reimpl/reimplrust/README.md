@@ -477,7 +477,7 @@ no others (`--strict-mcp-config`) besides this server's own for the session (`ap
 Claude Code calls as `mcp__connectome__message_channel` and runs without asking (`--allowedTools`), none of the user's Claude Code settings files (`--setting-sources ""`),
 and Claude Code's own sandbox off. Its requests go through the gateway (ANTHROPIC_BASE_URL), headed
 `x-connectome-session: NAME`, which folds them (below), so its own compaction is off
-(`DISABLE_COMPACT=1`). In the session's sandbox, bubblewrap wraps all of Claude Code, as it
+(`DISABLE_COMPACT=1`), nor its own refusal of a prompt it judges too long from the last usage it heard (`CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE`, a billion: past its model's window before a fold, it would refuse every request, so none reached the gateway). In the session's sandbox, bubblewrap wraps all of Claude Code, as it
 does bash, with the same paths, besides Claude Code's own: its command's absolute paths, read-only,
 and `~/.claude` (its login and sessions), read-write, but not `~/.claude.json`, its global settings,
 which a headless run does without (it says so on stderr) and which Claude Code saves by putting a new

@@ -259,7 +259,7 @@ if remembering:
         pass
     sys.exit()
 with open('claude-runs.jsonl', 'a') as runs:
-    runs.write(json.dumps({'args': args, 'outside_failed': outside(), 'gateway': None if conversing else gateway(), 'compact': os.environ.get('DISABLE_COMPACT')}) + '\n')
+    runs.write(json.dumps({'args': args, 'outside_failed': outside(), 'gateway': None if conversing else gateway(), 'compact': os.environ.get('DISABLE_COMPACT'), 'blocking': os.environ.get('CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE')}) + '\n')
 initialize = inbox.get()
 say({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': initialize['request_id'], 'response': {}}})
 say({'type': 'system', 'subtype': 'init', 'session_id': session, 'claude_code_version': 'fake', 'tools': ['Bash', 'Write']})
