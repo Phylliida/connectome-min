@@ -143,14 +143,20 @@ impl Worker<'_> {
 /// passed over (of a reply the log has in parts, or results it has one by one, which are one message
 /// of Claude Code's, the last is found); then back to a message that starts a turn or a reply, not
 /// results, whose calls would be left behind, nor a system message, which follows another. None if
-/// they have none of them.
+/// they have none of them. A key (a call's id, a result's) is in one message of theirs only, so a
+/// message found by its text is found after the message an earlier one's key is in: text can repeat
+/// (a "." said again and again, which Claude Code never sent, matched one said long before, and the
+/// rest of the conversation went raw).
 fn kept_from(logged: &[Value], messages: &[Value]) -> Option<usize> {
+    let keyed = |m: &Value| m["content"].arr().iter().filter_map(key).find_map(|k| messages.iter().position(|sent| sent["content"].arr().iter().any(|b| key(b) == Some(k))));
+    let anchors: Vec<Option<usize>> = logged.iter().map(keyed).collect();
     let (mut end, mut matched) = (messages.len(), None); // `end`: the match of the message after
-    for message in logged.iter().rev() {
+    for (i, message) in logged.iter().enumerate().rev() {
         let assistant = message["participant"] == "assistant";
         let found = message["content"].arr().iter().find_map(key);
         let text = message["content"].arr().iter().find(|b| b.kind() == "text").and_then(|b| b["text"].as_str()).filter(|t| !t.trim().is_empty());
-        let at = (0..end).rev().find(|&j| {
+        let floor = if found.is_some() { 0 } else { anchors[..i].iter().rev().find_map(|a| *a).unwrap_or(0) };
+        let at = (floor..end.max(floor)).rev().find(|&j| {
             let sent = &messages[j];
             (sent["role"] == "assistant") == assistant && match (found, text) {
                 (Some(found), _) => sent["content"].arr().iter().any(|b| key(b) == Some(found)),
@@ -268,6 +274,11 @@ mod tests {
         let earlier = [vec![logged("user", vec![text("Calling.")])], log[6..].to_vec()].concat();
         assert_eq!(kept_from(&earlier, &messages), Some(5));
         assert_eq!(kept_from(&[logged("user", vec![text("never said")])], &messages), None);
+        // a message said after the last of them, which Claude Code never sent, matches none of its earlier ones:
+        // "go", said again, isn't the "go" before the reply whose calls it follows
+        let unsent = [log[1..].to_vec(), vec![logged("user", vec![text("go")])]].concat();
+        let sent_so_far = &messages[..6];
+        assert_eq!(kept_from(&unsent, sent_so_far), Some(2));
         // the same said twice in a row, each its own message of Claude Code's
         let twice = [sent("user", vec![text("yes")].into()), sent("user", vec![text("yes")].into())];
         assert_eq!(kept_from(&[logged("user", vec![text("yes")]), logged("user", vec![text("yes")])], &twice), Some(0));
