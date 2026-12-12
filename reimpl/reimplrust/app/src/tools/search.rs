@@ -8,7 +8,7 @@ use connectome::{json::{self, Json, Value}, obj};
 use std::{sync::Mutex, time::{Duration, Instant}};
 
 /// The least time between two searches, whichever sessions make them.
-const GAP: Duration = Duration::from_secs(2);
+const GAP: Duration = Duration::from_secs(10);
 
 /// When the next search may go; None before the first.
 static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
