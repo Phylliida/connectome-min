@@ -58,10 +58,11 @@ macro_rules! re {
     }};
 }
 
-/// The guard's verdict on a call of `tool` with `input`, if it's a shell command (bash's, or Claude
-/// Code's Bash) and the session (`own`) has the guard on.
+/// The guard's verdict on a call of `tool` with `input`, if it's a shell command (bash's, Claude
+/// Code's Bash, or a job's: jobs.rs) and the session (`own`) has the guard on.
 pub fn judge(own: &crate::settings::SessionSettings, tool: &str, input: &serde_json::Value) -> Option<Verdict> {
-    if !own.guard || !matches!(tool, "bash" | "Bash") { return None }
+    let shell = matches!(tool, "bash" | "Bash") || tool == crate::claude_mcp::called(crate::jobs::RUN);
+    if !own.guard || !shell { return None }
     Some(check(input["command"].as_str().unwrap_or(""), &Roots::here()))
 }
 
@@ -436,6 +437,16 @@ static FALLBACK: LazyLock<Vec<Blunt>> = LazyLock::new(|| [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_job_is_judged_as_bash_is() {
+        let own = crate::settings::SessionSettings { guard: true, ..Default::default() };
+        let job = crate::claude_mcp::called(crate::jobs::RUN);
+        let rm = serde_json::json!({"command": "rm -rf ~", "name": "x"});
+        assert_eq!(judge(&own, &job, &rm).map(|v| v.decision), judge(&own, "Bash", &rm).map(|v| v.decision));
+        assert_eq!(judge(&own, &job, &rm).map(|v| v.decision), Some(Decision::Deny));
+        assert!(judge(&own, "mcp__connectome__jobs", &rm).is_none());
+    }
+
     use super::*;
     use serde_json::Value;
 

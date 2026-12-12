@@ -33,6 +33,7 @@ mod context;
 mod costs;
 mod gateway;
 mod hub;
+mod jobs;
 mod https;
 mod llm;
 mod settings;
@@ -57,6 +58,7 @@ pub struct App {
     bash: bool,            // whether a session with a workspace has bash
     limit: Duration,       // a tool call's time
     schedule_gap: u64,     // the least seconds between a schedule's line firing again (schedules.rs)
+    mcp_key: std::collections::hash_map::RandomState, // the key of sessions' MCP tokens (claude_mcp.rs: token), random at each start
     hub: Sender<hub::Routed>,
 }
 
@@ -107,7 +109,7 @@ fn main() {
         panic!("--upstream {upstream}: not a URL like https://api.anthropic.com");
     }
     let https = flag("--https").then(|| arg("--https", ""));
-    let app: &'static App = Box::leak(Box::new(App { logins: Default::default(), root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, schedule_gap, hub: told }));
+    let app: &'static App = Box::leak(Box::new(App { logins: Default::default(), root, addr, https, agent, upstream, mcp, mcp_config, bash: !flag("--no-bash"), limit, schedule_gap, mcp_key: Default::default(), hub: told }));
     if !app.settings_path().exists() {
         settings::write(&app.settings_path(), &Settings::first()).expect("settings.json");
     } else if let Err(e) = settings::upgrade(&app.settings_path()) {
@@ -116,6 +118,8 @@ fn main() {
     std::thread::spawn(move || hub::hub(app, inbox));
     let hub = app.hub.clone();
     std::thread::spawn(move || schedules::watch(app, hub));
+    let hub = app.hub.clone();
+    std::thread::spawn(move || jobs::keep(hub)); // for the server's life: its jobs die with this thread
     let listener = TcpListener::bind(&app.addr).expect("--addr");
     if let Some(addr) = &app.https {
         // bound before the certificate is made, so a mistyped address leaves none made for it

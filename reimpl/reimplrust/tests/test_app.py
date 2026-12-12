@@ -2502,9 +2502,16 @@ def clauded(tls, ca) -> str:
         call(port, '/api/channels', {'name': 'lounge'})   # in a channel, Claude Code posts there with this server's tool, which it runs without asking
         call(port, '/api/s/cc/channel', {'channel': 'lounge', 'per_day': 5})
         asked = len(seen['asked'])
-        if (said := say(port, 'cc', 'post lounge hi from claude')[0]) != "Listed ['message_channel'], initialized 202." or seen['asked'][asked:] \
+        if (said := say(port, 'cc', 'post lounge hi from claude')[0]) != "Listed ['message_channel', 'run_job', 'jobs', 'stop_job'], initialized 202." or seen['asked'][asked:] \
                 or [(p['from'], p['text']) for p in call(port, '/api/c/lounge/posts')] != [('cc', 'hi from claude')]:
             raise SystemExit(f'Claude Code\'s post said {said!r}, asked about {seen["asked"][asked:]}, the channel has {call(port, "/api/c/lounge/posts")}')
+        # the session's MCP server answers only with the session's token, which Claude Code got in its config; without it, 403
+        try:
+            call(port, '/mcp/cc', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}})
+            raise SystemExit('the MCP server answered a request without the session\'s token')
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise SystemExit(f'the MCP server refused a request without the session\'s token with {e.code}, not 403')
         posted = [b for _, content in log() for b in content if b.get('toolUseId') == 'toolu_post']
         system = runs()[-1]['args'][runs()[-1]['args'].index('--append-system-prompt') + 1]
         if posted != [{'type': 'tool_result', 'toolUseId': 'toolu_post', 'content': [{'type': 'text', 'text': 'Posted in #lounge; no one else there listens now, but the user reads it. You have 4 of your 5 posts a day left there.'}]}] \

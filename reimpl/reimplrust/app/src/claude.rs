@@ -6,10 +6,11 @@
 //!   claude --print --input-format stream-json --output-format stream-json --verbose
 //!          --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --setting-sources ""
 //!          --settings '{"sandbox":{"enabled":false}}' --strict-mcp-config --mcp-config OWN [MCP]
-//!          --allowedTools mcp__connectome__message_channel --model MODEL [--effort EFFORT] [--append-system-prompt SYSTEM]
+//!          --allowedTools mcp__connectome__message_channel,mcp__connectome__jobs,mcp__connectome__stop_job --model MODEL
+//!          [--effort EFFORT] [--append-system-prompt SYSTEM]
 //!          (--session-id ID | --resume ID)
 //!
-//! in the session's workspace, with this server's tools for the session (claude_mcp.rs: its channels')
+//! in the session's workspace, with this server's tools for the session (claude_mcp.rs: its channels' and jobs')
 //! besides mcp.json's, its requests sent to this server's gateway (ANTHROPIC_BASE_URL), with
 //! x-connectome-session naming the session, which folds them (claude_fold.rs; Claude Code's own
 //! compaction off: DISABLE_COMPACT), and in the session's sandbox if it has one: bubblewrap
@@ -29,7 +30,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{work::Setup, api::brief, boards, channels, claude_fold, claude_mcp, context, guard, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{work::Setup, api::brief, boards, channels, claude_fold, claude_mcp, context, guard, jobs, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -63,7 +64,8 @@ const ASKING: [&str; 6] = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", 
 
 /// The tools the page offers a Claude Code session to allow ahead of their calls: those Claude Code said
 /// it has (ASKING, before it has said), but its questions, which only the user answers, and this server's
-/// own, which it runs without asking (claude_mcp.rs); then any the session allows that aren't among them.
+/// own (claude_mcp.rs), which it runs without asking but for run_job, which asks at its calls; then any
+/// the session allows that aren't among them.
 pub fn offered(own: &crate::settings::SessionSettings) -> Vec<String> {
     let said: Vec<String> = if own.claude_tools.is_empty() { ASKING.map(String::from).into() } else { own.claude_tools.clone() };
     let mut offered: Vec<String> = said.into_iter().filter(|t| t != QUESTIONS && !t.starts_with(&claude_mcp::called(""))).collect();
@@ -372,11 +374,9 @@ impl Worker<'_> {
             if !cfg!(target_os = "linux") {
                 return Err("the session's sandbox is bubblewrap, which runs only on Linux: turn the sandbox off in its settings".into());
             }
-            let mut sandbox: Sandbox = all.sandbox.clone();
-            sandbox.rw.extend(boards::of(self.app, &own).iter().map(|b| self.app.board_path(b).to_string_lossy().into_owned()));
-            sandbox.ro.extend(context::readable(self.app, &self.s, &own));
-            sandbox.rw.extend(context::writable(self.app, self.name, &own));
+            let mut sandbox: Sandbox = context::sandbox(self.app, self.name, &self.s, &all, &own);
             sandbox.ro.extend(command.iter().filter(|c| Path::new(c).is_absolute()).cloned()); // the program, and a script or loader it names
+            sandbox.ro.push(jobs::logs(self.app, self.name)?.to_string_lossy().into_owned()); // its jobs' logs, which only the server writes
             // its login and sessions; not ~/.claude.json, its global settings, which a headless run does without,
             // and which Claude Code saves by putting a new file in its place, so a bind of it can go stale
             sandbox.rw.push("~/.claude".into());

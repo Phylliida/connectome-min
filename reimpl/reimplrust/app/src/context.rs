@@ -15,7 +15,7 @@
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
 //! no longer has stays declared, and a call to it fails, saying why.
 
-use crate::{boards, channels, schedules, settings::{Sandbox, SessionSettings}, tools::{self, Toolbox}, App};
+use crate::{boards, channels, schedules, settings::{Sandbox, SessionSettings, Settings}, tools::{self, Toolbox}, App};
 use connectome::{json::{Json, Value}, obj, store::Session};
 use itertools::Itertools;
 use std::path::Path;
@@ -59,6 +59,18 @@ pub fn readable(app: &App, s: &Session, settings: &SessionSettings) -> Vec<Strin
     let channels = settings.channels.keys().map(|c| app.channel_path(c));
     let logs = if settings.logs { s.lineage() } else { vec![] };
     channels.chain(logs).map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+/// What a session's commands see in its sandbox: settings.json's `sandbox`, with the boards it's on
+/// read-write and what it reads and writes outside its workspace (readable, writable). Its bash
+/// (work.rs), a Claude Code session's whole run (claude.rs, which adds Claude Code's own files) and its
+/// jobs (jobs.rs) run in it.
+pub fn sandbox(app: &App, name: &str, s: &Session, all: &Settings, settings: &SessionSettings) -> Sandbox {
+    let mut sandbox = all.sandbox.clone();
+    sandbox.rw.extend(boards::of(app, settings).iter().map(|b| app.board_path(b).to_string_lossy().into_owned()));
+    sandbox.ro.extend(readable(app, s, settings));
+    sandbox.rw.extend(writable(app, name, settings));
+    sandbox
 }
 
 /// What a session writes outside its workspace besides the sandbox's paths: its schedule's directory,

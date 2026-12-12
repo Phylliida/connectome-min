@@ -113,6 +113,8 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         ("GET", ["libs.js"]) => return send(&mut stream, "200 OK", "text/javascript; charset=utf-8", LIBS.as_bytes()),
         ("GET", ["katex.css"]) => return send(&mut stream, "200 OK", "text/css; charset=utf-8", KATEX_CSS.as_bytes()),
         ("GET", ["fonts", font]) if FONTS.get_file(font).is_some() => return send(&mut stream, "200 OK", "font/woff2", FONTS.get_file(font).expect("there").contents()),
+        ("POST", ["mcp", name]) if named(name) && app.root.join(name).is_dir() && !claude_mcp::admits(app, name, header("x-connectome-token")) =>
+            return fail(&mut stream, "403 Forbidden", "the session's MCP server answers only its own Claude Code (x-connectome-token)"),
         ("POST", ["mcp", name]) if named(name) && app.root.join(name).is_dir() => return match claude_mcp::answer(app, name, &body) {
             Some(answer) => send(&mut stream, "200 OK", "application/json", json::to_string(&answer).as_bytes()),
             None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification

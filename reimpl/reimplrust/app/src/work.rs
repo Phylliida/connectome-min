@@ -90,11 +90,7 @@ impl Setup {
         let boards = boards::of(app, &settings);
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
-        let mut sandbox = all.sandbox;
-        sandbox.rw.extend(reach.iter().map(|p| p.to_string_lossy().into_owned()));
-        sandbox.ro.extend(context::readable(app, &s, &settings));
-        sandbox.rw.extend(context::writable(app, name, &settings));
-        let sandbox = settings.sandbox.then_some(sandbox);
+        let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
         let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, all.search.as_deref(), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
         let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);

@@ -473,8 +473,11 @@ session's workspace, speaking JSON lines on its stdin and stdout as the Agent SD
 before a tool runs), with the session's model and its system prompt appended to Claude Code's
 (`--append-system-prompt`, boards' and channels' notes included), the MCP servers of `mcp.json` and
 no others (`--strict-mcp-config`) besides this server's own for the session (`app/src/claude_mcp.rs`:
-`POST /mcp/NAME`, the MCP's streamable HTTP, a JSON answer to each message), whose `message_channel`
-Claude Code calls as `mcp__connectome__message_channel` and runs without asking (`--allowedTools`), none of the user's Claude Code settings files (`--setting-sources ""`),
+`POST /mcp/NAME`, the MCP's streamable HTTP, a JSON answer to each message, given only with the
+session's token, `x-connectome-token`, which its config carries: a keyed hash of its name under a key
+the server makes at each start, so a sandboxed session's commands can't call another's tools), whose tools
+Claude Code calls as `mcp__connectome__NAME`: `message_channel`, and the jobs' `jobs` and `stop_job`
+(below), which it runs without asking (`--allowedTools`), and `run_job`, which asks first; none of the user's Claude Code settings files (`--setting-sources ""`),
 and Claude Code's own sandbox off. Its requests go through the gateway (ANTHROPIC_BASE_URL), headed
 `x-connectome-session: NAME`, which folds them (below), so its own compaction is off
 (`DISABLE_COMPACT=1`), nor its own refusal of a prompt it judges too long from the last usage it heard (`CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE`, a billion: past its model's window before a fold, it would refuse every request, so none reached the gateway). In the session's sandbox, bubblewrap wraps all of Claude Code, as it
@@ -523,6 +526,26 @@ says it holds Claude Code. On a plan, Claude Code says the plan's limits as each
 each with a bar, and the time until it resets, counting down, as the session's last run said them
 (kept in its costs record, `limits`, so they're there after a restart; a window past its reset says
 so). Not yet: forks, a companion, and Continue without a message.
+
+What a Claude Code session starts with its own Bash ends with its turn, even run in the background:
+closing Claude Code's input ends Claude Code, and its sandbox's PID namespace takes everything started
+in it. A command that should outlive the turn (a fit, a long computation, a server) is a job
+(`app/src/jobs.rs`), which this server serves the session as MCP tools beside message_channel. run_job
+(a name and a command) asks first, and the guard judges its command as it does Bash's, both when it
+asks and when the job starts (the MCP server can be called other than through Claude Code's prompt).
+It starts the command in bash in the session's workspace, in the session's sandbox as settings.json
+and the session make it (so with the network only if `network`, where Claude Code's own run always
+has it), in a PID namespace of its own, started by a thread that lives as long as the server
+(bubblewrap's `--die-with-parent` ties a job to that thread): a job ends when its command does, taking
+what the command left in the background, when stop_job stops it, or when the server stops. Outside a
+sandbox a job is its own process group and outlives the server, and then nothing logs its end. Its
+output goes to `ROOT/.jobs/NAME/JOB.log`, which the server makes and writes and the session's sandbox
+binds read-only, so the server never opens a path the session can write; when it ends the session
+hears so from `jobs`, with the log's end, the way a channel's post comes: between the steps of a turn
+running, or in a turn of its own (a session deleted meanwhile hears nothing). `jobs` lists the
+session's jobs, running and lately ended; stop_job kills one's process group (in a sandbox, its whole
+PID namespace). The session's own commands can't see a job's processes (another PID namespace), so
+stop_job is the way to end one.
 
 A Claude Code session's context folds in the gateway (`app/src/claude_fold.rs`). Claude Code keeps
 its whole conversation and sends all of it with each request, which waits while the session's thread

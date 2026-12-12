@@ -130,6 +130,7 @@ fn sign_in_and_turn_use_the_registered_plan() {
         bash: false,
         limit: TIMEOUT,
         schedule_gap: 300,
+        mcp_key: Default::default(),
         hub,
     }));
     let path = app.settings_path();

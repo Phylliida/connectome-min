@@ -17,8 +17,9 @@ use std::{collections::{HashMap, VecDeque}, sync::mpsc::{channel, Receiver, Recv
 /// the page to a board (boards::apply), whose owners then hear what it changed; from a session's
 /// thread, a step that ran tools, after which the boards it's on are looked at again (boards::changes);
 /// from the gateway, an exchange it forwarded, which joins the recording of the Claude Code session
-/// that sent it (gateway.rs); from the schedules' watcher, a session's crontab changed; or a page's
-/// ask for a session's schedule, answered with it and when its lines fire next (schedules.rs).
+/// that sent it (gateway.rs); from the schedules' watcher, a session's crontab changed; a page's
+/// ask for a session's schedule, answered with it and when its lines fire next (schedules.rs); or, from
+/// the jobs' keeper, a job's end, which its session hears if it still exists (jobs.rs).
 pub enum Routed {
     To(String, Msg),
     Provide(Value, Sender<Result<Settings, String>>),
@@ -34,6 +35,7 @@ pub enum Routed {
     Exchange(String, Value),
     Crontab(String),
     Schedule(String, Sender<Value>),
+    Notice(String, Heard),
 }
 
 /// A job for a session's thread: a turn with a message, or without (None) one that continues the log;
@@ -212,6 +214,7 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
                 tell(app, &mut sessions, told.into_iter().collect());
             }
             Routed::Schedule(name, reply) => drop(reply.send(schedules.shown(app, &name))),
+            Routed::Notice(name, heard) => if app.profile(&name).is_ok() { tell(app, &mut sessions, vec![(name, heard)]) },
             Routed::Provide(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.provide(&v)))),
             Routed::Preset(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.preset(&v)))),
             Routed::Transcription(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.transcribe(&v)))),
