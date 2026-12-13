@@ -301,6 +301,7 @@ let state = null;   // the session as the server has it (a global the browser te
 const page = {
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
+  sandbox: { ro: [], rw: [], network: true },   // what a sandboxed command sees besides its workspace (settings.json's sandbox)
   folders: [],                            // the folders a workspace path being typed can go on to (offer)
   board: null,                            // the board the page shows, as the server last read it (refresh)
   task: null,                             // the task open in its dialog: {file, data (as the server last read it), error}
@@ -1146,15 +1147,15 @@ function creating() {
 // whether sessions can chat on a provider: it has a key, or it's Claude Code (a command), which logs in itself
 const ready = (p) => p.key || p.command || p.chatgpt?.connected;
 
-// the settings, in a dialog in the middle of the page (page.settings), on three tabs: the providers, a
-// card per provider sessions choose from, then one that adds a provider; the presets (Presets); and the
-// transcription (Transcription)
+// the settings, in a dialog in the middle of the page (page.settings), on four tabs: the providers, a
+// card per provider sessions choose from, then one that adds a provider; the presets (Presets); the
+// transcription (Transcription); and the sandbox (SandboxFolders)
 function Settings() {
   const open = page.settings, keyless = !page.providers.some(ready);
   const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; draw(); }}>${title}</button>`;
   return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
-    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}</div>
-    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : html`
+    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}</div>
+    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : html`
       ${keyless && html`<small>Connect a ChatGPT account or add an API provider.</small>`}
       ${page.providers.map((p) => p.chatgpt ? html`<${ChatGPT} key=${p.name} p=${p} />` : html`<${Provider} key=${p.name} p=${p} />`)}
       <${ChatGPT} />
@@ -1251,7 +1252,7 @@ function Transcription() {
   const save = async (e) => {
     e.preventDefault();
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/transcription', { key: e.target.elements.key.value }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/transcription', { key: e.target.elements.key.value }));
       open.notes.transcription = 'Saved.';
       e.target.reset();   // the key blank again
     } catch (err) { open.notes.transcription = err.message; }
@@ -1263,6 +1264,29 @@ function Transcription() {
       <h3>Speechmatics${!page.transcription.key && html`<small>no key</small>`}</h3>
       <label>API key <input name="key" type="password" autocomplete="off" placeholder=${page.transcription.key ? 'unchanged if empty' : ''} /></label>
       <div class="buttons"><small>${open.notes.transcription}</small><button class="primary">Save</button></div>
+    </form>`;
+}
+
+// what every sandboxed command sees besides its workspace, every session's: folders read-only and
+// read-write, a path a line, and whether it has the network; saved by its button, for the next command
+function SandboxFolders() {
+  const open = page.settings, sb = page.sandbox;
+  const save = async (e) => {
+    e.preventDefault();
+    const { ro, rw, network } = e.target.elements, lines = (t) => t.value.split('\n').map((l) => l.trim()).filter(Boolean);
+    try {
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/sandbox', { ro: lines(ro), rw: lines(rw), network: network.checked }));
+      open.notes.sandbox = 'Saved: the next command sees it.';
+    } catch (err) { open.notes.sandbox = err.message; }
+    draw();
+  };
+  return html`
+    <small>What a sandboxed command sees besides its workspace, in every session whose sandbox is on: bash's commands, and all of Claude Code. (edit and read_image reach only the workspace and boards.) A folder that doesn't exist is passed over.</small>
+    <form class="card settings" id="sandbox-folders" onSubmit=${save}>
+      <label>Read-only folders, one a line <textarea name="ro" rows="8" spellcheck="false" defaultValue=${sb.ro.join('\n')}></textarea></label>
+      <label>Read-write folders, one a line <textarea name="rw" rows="3" spellcheck="false" defaultValue=${sb.rw.join('\n')}></textarea></label>
+      <label><input name="network" type="checkbox" defaultChecked=${sb.network} /> Network</label>
+      <div class="buttons"><small>${open.notes.sandbox}</small><button class="primary">Save</button></div>
     </form>`;
 }
 
@@ -1912,7 +1936,7 @@ async function member(name, change) {
 }
 
 async function loadSettings() {
-  ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/settings'));
+  ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/settings'));
   redraw();
 }
 
@@ -1995,7 +2019,7 @@ function opening(tab = 'providers') {
 async function provide(card, body) {
   const open = page.settings;
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/settings', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/settings', body));
     open.notes[card] = '';
     open.notes[body.name.trim()] = 'Saved.';
     if (!card) open.made++;
@@ -2010,7 +2034,7 @@ async function provide(card, body) {
 async function changePreset(body) {
   const open = page.settings ?? {};   // the dialog may have closed before a pause's save (tune)
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription } = await api('/api/presets', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/presets', body));
     open.note = 'Saved.';
     return true;
   } catch (err) {

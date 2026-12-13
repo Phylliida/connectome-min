@@ -34,11 +34,35 @@ impl Settings {
     }
 
     /// The settings as the page sees them: the providers, never a key, only whether there is one; the
-    /// presets; and the transcription, again only whether it has a key.
+    /// presets; the transcription, again only whether it has a key; and the sandbox.
     pub fn shown(&self) -> Value {
         let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "chatgpt" => p.chatgpt.as_ref().map(|a| a.shown()), "models" => p.models.clone(), "command" => p.command.clone()}));
         let transcription = obj! {"key" => !self.transcription.key.is_empty()};
-        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription}
+        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription, "sandbox" => serde_json::to_value(&self.sandbox).expect("settings are JSON")}
+    }
+
+    /// The sandbox's folders set to what `v` gives: `ro` and `rw`, each a list of paths, absolute or from
+    /// ~/ (blank ones dropped, each once, in their order), and `network`, if it says.
+    pub fn sandbox(&mut self, v: &Value) -> Result<(), String> {
+        let paths = |k: &str| -> Result<Vec<String>, String> {
+            let mut kept: Vec<String> = vec![];
+            for p in v[k].as_array().ok_or(format!("the sandbox's {k} folders, as a list"))? {
+                let p = p.as_str().ok_or(format!("a folder in {k} that isn't a path: {p}"))?.trim().trim_end_matches('/');
+                if p.is_empty() || kept.iter().any(|k| k == p) { continue }
+                if !p.starts_with('/') && !p.starts_with("~/") {
+                    return Err(format!("{p}: a folder is an absolute path, or one from ~/"));
+                }
+                kept.push(p.into());
+            }
+            Ok(kept)
+        };
+        let (ro, rw) = (paths("ro")?, paths("rw")?);
+        if let Some(both) = ro.iter().find(|p| rw.contains(p)) {
+            return Err(format!("{both} is both read-only and read-write"));
+        }
+        (self.sandbox.ro, self.sandbox.rw) = (ro, rw);
+        if let Some(on) = v["network"].as_bool() { self.sandbox.network = on }
+        Ok(())
     }
 
     /// The transcription's API key set to what `v` gives, which mustn't be blank.

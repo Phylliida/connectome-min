@@ -141,7 +141,7 @@ since one holds the keys:
   page offers the folders it can go on to, from `POST /api/folders`); the page's Settings, on its
   Presets tab, edits a preset's main fields as a session's are edited and refused, adds one as a
   copy of another, and deletes them, all but `default`, and changing one changes no session made
-  before; `sandbox`, what a sandboxed command sees; `search`, a SearXNG
+  before; `sandbox`, what a sandboxed command sees besides its workspace: folders read-only (`ro`) and read-write (`rw`), absolute or from `~/`, and whether it has the `network` (the page's Settings edits them, on its Sandbox tab; read again at each command, so a change needs no restart); `search`, a SearXNG
   server's address (say `http://10.0.0.139:8288`), which gives sessions the `web_search` tool; and
   `transcription`, Speechmatics' real-time transcription, which the Record button uses (the
   paperclip below it, Attach, uploads files into the session's `WORKSPACE/uploads`, up to 512 MiB

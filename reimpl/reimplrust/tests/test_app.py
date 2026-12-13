@@ -1346,6 +1346,14 @@ def transcribed(port, root, base):
         raise SystemExit(f'{path} took {body}')
     if (shown := call(port, '/api/settings')['transcription']) != {'key': False}:
         raise SystemExit(f'without a key, the transcription shows as {shown}')
+    sandbox = call(port, '/api/settings')['sandbox']   # the sandbox's folders, which the page edits: each once, absolute or from ~/, none both
+    refused('/api/sandbox', {'ro': ['data'], 'rw': []}, 'an absolute path, or one from ~/')
+    refused('/api/sandbox', {'ro': ['/srv'], 'rw': ['/srv/']}, 'both read-only and read-write')
+    refused('/api/sandbox', {'ro': '/srv', 'rw': []}, 'as a list')
+    changed = call(port, '/api/sandbox', {'ro': [*sandbox['ro'], ' /srv/models/ ', '/srv/models', '', '~/data'], 'rw': ['/tmp'], 'network': False})['sandbox']
+    if changed != {'ro': [*sandbox['ro'], '/srv/models', '~/data'], 'rw': ['/tmp'], 'network': False} or json.loads(Path(root, 'settings.json').read_text())['sandbox'] != changed:
+        raise SystemExit(f'the sandbox, changed, shows as {changed}, settings.json has {json.loads(Path(root, "settings.json").read_text())["sandbox"]}')
+    call(port, '/api/sandbox', sandbox)
     refused('/api/transcription/open', {}, 'add a Speechmatics API key')
     refused('/api/transcription', {'key': ' '}, 'a Speechmatics API key')
     if (shown := call(port, '/api/transcription', {'key': 'wrong-key'})['transcription']) != {'key': True} or 'wrong-key' in json.dumps(call(port, '/api/settings')):
