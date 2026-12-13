@@ -214,6 +214,19 @@ since one holds the keys:
   `jobs` lists them and `stop_job` stops one; each one's output goes to `ROOT/.jobs/NAME/JOB.log`, which the session's sandbox
   reads but can't write, and when one ends its exit and the end of its log come to the session as a message (`app/src/jobs.rs`).
   Off, the tools fail, saying so. Claude Code sessions always have them, through connectome's MCP server.
+The timer (`app/src/activity.rs`), under New session: the time you've worked in the harness this
+week (from Saturday; Thursday and Friday are marked as days off) and today; clicked, a calendar of
+each day's, a row a work week with its total, and a day's timeline of when you worked. While you do
+something on a page (a key, a click, a tap, a scroll, in a tab you can see), it pings the server, at
+most every 15 s; the server stamps each ping with its own clock, in milliseconds since 1970, and
+appends it to `ROOT/activity.jsonl` (`{"at": …}` a line, which you can edit by hand). Time worked is
+read from the pings alone, never counted by a clock that runs: each ping counts until the next, at
+most 2 minutes, so steady work counts whole, a pause longer than 2 minutes counts 2, and pings from
+two pages at once count once. The page splits that at its local midnights, so a stretch that crosses
+one goes to both days, and a day is as long as the clocks make it (23 or 25 hours when they change).
+Only what's done on the page counts: reading without touching anything counts 2 minutes, and work
+outside the harness none.
+
 Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,
 downloads it as one file, `NAME.connectome.jsonl` (`GET /api/s/NAME/export`), and New session's
 "Import from: Exported session" makes a session of it (`POST /api/import?name=NAME`, up to 4 GiB),

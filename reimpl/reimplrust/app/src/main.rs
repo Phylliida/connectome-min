@@ -15,6 +15,7 @@
 //! A session's files are its only record, what its requests used among them (costs.rs): the hub keeps
 //! beside them only what they don't hold yet.
 
+mod activity;
 mod api;
 mod boards;
 mod chatgpt;

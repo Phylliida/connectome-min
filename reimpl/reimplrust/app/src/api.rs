@@ -4,7 +4,7 @@
 //! carry an x-connectome header (another site's page can't send one without a CORS preflight, which
 //! this server never approves), since a POST can change where the key goes.
 
-use crate::{files, boards, export, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
+use crate::{activity, files, boards, export, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
 use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
@@ -146,6 +146,12 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
+        ("POST", ["api", "activity"]) => activity::ping(&app.root).map(|at| Some(obj! {"at" => at})),   // the user did something on a page (activity.rs)
+        ("GET", ["api", "activity"]) => { // the stretches worked from `from` to `to` (milliseconds since 1970), and now, by the server's clock
+            let now = activity::ping_time();
+            let stretches = activity::between(&app.root, query.get("from").copied().unwrap_or(0), query.get("to").copied().unwrap_or(u64::MAX), now);
+            Ok(Some(obj! {"now" => now, "window" => activity::WINDOW, "stretches" => stretches.into_iter().map(|(a, b)| vec![a, b]).collect::<Vec<_>>()}))
+        }
         ("GET", ["api", "chatgpt", "usage"]) => crate::plan_usage::report(app).map(Some),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "chatgpt", "share-page"]) => crate::share::fetch_page(&app.agent, body["link"].as_str().unwrap_or("")).map(|html| Some(Value::String(html))),

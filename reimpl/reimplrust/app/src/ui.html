@@ -42,6 +42,26 @@ input[type=checkbox] { width: auto; }
 .settings { display: flex; flex-direction: column; gap: 6px; padding: 0; border: 0; }
 .settings label, .settings small, .legend, .msg .who { font-size: 12px; color: var(--muted); }
 .top { display: flex; gap: 6px; margin: 0 0 14px; }
+/* the timer (activity.rs): the week's and today's work, and a calendar of each day's */
+#timer { display: block; width: 100%; margin: -6px 0 14px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: none; text-align: left; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#timer b { color: var(--ink); font-weight: 600; }
+#calendar { width: min(560px, 94vw); }
+#calendar .month { display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; }
+#calendar .month button { width: auto; padding: 2px 10px; }
+#calendar table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+#calendar th { font-size: 11px; font-weight: 600; color: var(--muted); padding: 2px; }
+#calendar th.off, #calendar td.off { color: var(--muted); }
+#calendar td { padding: 2px; }
+#calendar td button { width: 100%; height: 44px; padding: 3px; border: 1px solid var(--line); border-radius: 5px; text-align: left; font-size: 11px; line-height: 1.3; color: var(--ink); }
+#calendar td.off button { border-style: dashed; }
+#calendar td.other button { opacity: .35; }
+#calendar td.chosen button { outline: 2px solid var(--accent); }
+#calendar td.week { text-align: right; font-size: 11px; color: var(--muted); }
+#calendar .day { margin-top: 12px; font-size: 13px; }
+#calendar .line { position: relative; height: 22px; margin: 6px 0 2px; background: var(--line); border-radius: 4px; overflow: hidden; }
+#calendar .line div { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+#calendar .hours { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
+#calendar ul { margin: 8px 0 0; padding-left: 18px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .new { flex: 1; padding: 7px 10px; }
 .top .icon svg { width: 18px; height: 18px; color: var(--muted); }
 .nokey { display: block; margin: -8px 0 14px; color: var(--warn); font-size: 12px; }
@@ -312,6 +332,7 @@ const current = () => channel() == null && board() == null ? opened() : '';   //
 
 let state = null;   // the session as the server has it (a global the browser tests read)
 const page = {
+  calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
   sandbox: { ro: [], rw: [], network: true },   // what a sandboxed command sees besides its workspace (settings.json's sandbox)
@@ -464,6 +485,7 @@ const App = () => {
         <button id="new-session" class="new" onClick=${creating}>New session</button>
         <button id="open-settings" class="icon" title="Settings: providers, presets and transcription" aria-label="Settings" onClick=${() => opening()}>${ICONS.gear()}</button>
       </div>
+      <${Timer} />
       ${page.providers.length > 0 && !page.providers.some(ready) && html`<small class="nokey">Connect a provider in Settings to chat.</small>`}
       <h2>Sessions</h2>
       <${Sessions} />
@@ -501,6 +523,7 @@ const App = () => {
     <datalist id="folders">${page.folders.map((f) => html`<option key=${f} value=${f} />`)}</datalist>
     ${page.creating && html`<${NewSession} />`}
     ${page.settings && html`<${Settings} />`}
+    ${page.calendar && html`<${Calendar} />`}
     ${page.accompanying && html`<${Accompany} />`}
     ${page.task && html`<${TaskDialog} />`}`;
 };
@@ -1814,6 +1837,111 @@ const ago = (at) => { const minutes = Math.round((Date.now() / 1000 - at) / 60);
 setInterval(() => state?.limits && draw(), 30000);   // the limits' countdowns go on between events
 setInterval(() => page.live?.memory && page.live.phase === 'forming' && redraw(), 1000);   // and a memory's clock
 setInterval(() => document.visibilityState === 'visible' && listSessions().catch(() => {}), 20000);   // other sessions' changes, for Recent and the order
+// the timer (activity.rs). While the user does something on the page, it pings the server, at most
+// every PING ms; the server stamps each ping and gives back the stretches worked (each ping counting
+// until the next, at most the window). Here they're split at local midnights, so a day is the user's
+// own however long its clocks make it. A work week starts on Saturday, Thursday and Friday its days off.
+const PING = 15000, OFF_DAYS = [4, 5];   // Thursday and Friday
+let pinged = 0;
+for (const kind of ['keydown', 'pointerdown', 'wheel', 'scroll', 'touchstart']) {
+  window.addEventListener(kind, () => {
+    if (document.visibilityState !== 'visible' || Date.now() - pinged < PING) return;
+    pinged = Date.now();
+    fetch('/api/activity', { method: 'POST', headers: { 'x-connectome': '1' } }).then(() => loadTimer()).catch(() => {});
+  }, { capture: true, passive: true });
+}
+// a local day's first millisecond, and the next day's; a day's key, YYYY-MM-DD; a work week's first day
+const dayStart = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+const nextDay = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(); };
+const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const weekStart = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 1) % 7).getTime(); };
+// the stretches, each cut at the local midnights it crosses, by day
+function byDay(stretches) {
+  const days = new Map();
+  for (const [start, end] of stretches) {
+    for (let from = start; from < end;) {
+      const to = Math.min(end, nextDay(from));
+      const key = dayKey(from);
+      days.set(key, [...(days.get(key) ?? []), [from, to]]);
+      from = to;
+    }
+  }
+  return days;
+}
+const worked = (pieces) => (pieces ?? []).reduce((sum, [a, b]) => sum + b - a, 0);
+const hours = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// the stretches from `from` on, as the server has them, and its time now
+const timer = { week: null, now: 0 };
+let timing = null;
+async function loadTimer() {
+  if (timing) return timing;
+  timing = (async () => {
+    try {
+      const from = weekStart(Date.now()), got = await api(`/api/activity?from=${from}`);
+      [timer.week, timer.now] = [byDay(got.stretches), got.now];
+      redraw();
+    } catch { /* the line stays as it was */ }
+    finally { timing = null; }
+  })();
+  return timing;
+}
+setInterval(() => document.visibilityState === 'visible' && loadTimer(), 60000);   // a stretch's end shows though nothing's done
+function Timer() {
+  if (!timer.week) return null;
+  const week = [...timer.week.values()].reduce((sum, pieces) => sum + worked(pieces), 0), today = worked(timer.week.get(dayKey(timer.now || Date.now())));
+  return html`<button id="timer" title="Time you've worked in the harness, from your keys, clicks and scrolling; click for each day's" onClick=${() => { page.calendar = { month: new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime(), day: dayKey(Date.now()) }; draw(); loadCalendar(); }}>
+    This week <b>${hours(week)}</b> · today <b>${hours(today)}</b></button>`;
+}
+// the calendar: a month, a row a work week (Saturday to Friday) with its total, a day's timeline below
+async function loadCalendar() {
+  const c = page.calendar;
+  if (!c) return;
+  const weeks = calendarWeeks(c.month);
+  try {
+    const got = await api(`/api/activity?from=${weeks[0][0]}&to=${nextDay(weeks.at(-1)[6])}`);
+    if (page.calendar === c) { c.days = byDay(got.stretches); c.error = ''; }
+  } catch (err) { c.error = err.message; }
+  redraw();
+}
+function calendarWeeks(month) {
+  const next = new Date(new Date(month).getFullYear(), new Date(month).getMonth() + 1, 1).getTime(), weeks = [];
+  for (let day = weekStart(month); day < next;) {
+    const week = [];
+    for (let i = 0; i < 7; i++) { week.push(day); day = nextDay(day); }
+    weeks.push(week);
+  }
+  return weeks;
+}
+function Calendar() {
+  const c = page.calendar, month = new Date(c.month), days = c.days ?? new Map();
+  const move = (by) => { page.calendar = { month: new Date(month.getFullYear(), month.getMonth() + by, 1).getTime(), day: c.day }; draw(); loadCalendar(); };
+  const most = Math.max(4 * 36e5, ...[...days.values()].map(worked));
+  const chosen = c.day && days.get(c.day), start = c.day && new Date(c.day + 'T00:00').getTime(), length = c.day && nextDay(start) - start;
+  return html`<dialog id="calendar" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.calendar = null; draw(); }}>
+    <div class="month"><button type="button" onClick=${() => move(-1)}>‹</button>
+      <b>${month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</b>
+      <button type="button" onClick=${() => move(1)}>›</button></div>
+    ${c.error && html`<small class="warn">${c.error}</small>`}
+    <table><thead><tr>${['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d, i) => html`<th class=${i >= 5 ? 'off' : ''}>${d}</th>`)}<th>Week</th></tr></thead>
+      <tbody>${calendarWeeks(c.month).map((week) => html`<tr>
+        ${week.map((day) => {
+          const key = dayKey(day), d = new Date(day), ms = worked(days.get(key));
+          const classes = [OFF_DAYS.includes(d.getDay()) && 'off', d.getMonth() !== month.getMonth() && 'other', key === c.day && 'chosen'].filter(Boolean).join(' ');
+          return html`<td class=${classes}><button type="button" style=${ms ? { background: `color-mix(in srgb, var(--accent) ${Math.round(8 + 42 * ms / most)}%, transparent)` } : {}}
+            title=${d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} onClick=${() => { c.day = key; draw(); }}>
+            ${d.getDate()}<br />${ms ? hours(ms) : ''}</button></td>`;
+        })}
+        <td class="week">${hours(week.reduce((sum, day) => sum + worked(days.get(dayKey(day))), 0))}</td></tr>`)}</tbody></table>
+    ${c.day && html`<div class="day"><b>${new Date(start).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</b> · ${hours(worked(chosen))}
+      <div class="line">${(chosen ?? []).map(([a, b]) => html`<div style=${{ left: `${100 * (a - start) / length}%`, width: `max(1px, ${100 * (b - a) / length}%)` }} title=${`${clock(a)}–${clock(b)}`} />`)}</div>
+      <div class="hours"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+      ${chosen?.length ? html`<ul>${chosen.map(([a, b]) => html`<li>${clock(a)}–${clock(b)} · ${hours(b - a)}</li>`)}</ul>` : html`<small>No work this day.</small>`}</div>`}
+    <div class="buttons"><button type="button" onClick=${(e) => e.target.closest('dialog').close()}>Close</button></div>
+  </dialog>`;
+}
+// the timer's end
+
 // what requests cost, in dollars, if their provider said
 const dollars = (used) => !used ? 'none yet' : used.cost == null ? 'not reported' : '$' + used.cost.toFixed(used.cost < 1 ? 4 : 2);
 
@@ -2739,6 +2867,7 @@ document.onvisibilitychange = subscribe;
 redraw();
 loadSettings();
 listSessions();
+loadTimer();
 listChannels();
 listBoards();
 subscribe();
