@@ -128,6 +128,10 @@ remote browser can use the provider after sign-in. Choose the new account and mo
 the session settings, or under **Settings → Presets** for new sessions. Each connected
 account has its own available models, **Refresh models**, and **Sign out**.
 
+ChatGPT sometimes refuses a harmless request with `invalid_request_error: Request blocked.`; a user's
+message of "." and the request again mostly gets the reply. A turn does that itself, up to 3 times in
+a row (the line under the chat says so), each "." joining the log as yours; a fourth block ends the turn.
+
 To continue a shared ChatGPT conversation, choose **New session → Import from → ChatGPT share link**,
 paste the public link, and select the preset for the new session. **Review import** shows the message
 and reply counts before creation. A **Saved ChatGPT page** can contain just the turns visible when

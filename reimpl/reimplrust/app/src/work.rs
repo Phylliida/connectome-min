@@ -23,6 +23,12 @@ pub fn said(who: &str, text: String) -> Value { obj! {"participant" => who, "con
 /// A denied call's result.
 pub const DENIED: &str = "the user didn't allow this call";
 
+/// ChatGPT refuses a request now and then as "Request blocked" (invalid_request_error) where nothing in
+/// it should be: a user's message of "." after it, and the request again, mostly gets the reply. A turn
+/// does so NUDGES times in a row at most, the "." joining the log as the user's, then fails.
+const BLOCKED: &str = "Request blocked";
+const NUDGES: usize = 3;
+
 /// A stopped turn's end, and the result of each of its calls that didn't run.
 pub const STOPPED: &str = "Stopped by the user.";
 
@@ -481,9 +487,19 @@ impl Worker<'_> {
         self.logged();
         let mut routing = crate::responses::TurnState::default();
         let mut loops = 0; // replies in a row whose reasoning looped
+        let mut nudges = 0; // requests in a row ChatGPT blocked, each answered with a "." (BLOCKED)
         loop {
             if self.stopped() { return Err(STOPPED.into()) }
-            let stepped = self.step(&mut routing)?;
+            let stepped = match self.step(&mut routing) {
+                Err(why) if why.starts_with("ChatGPT") && why.contains(BLOCKED) && nudges < NUDGES => {
+                    nudges += 1;
+                    self.event(Event::Retry { n: nudges, of: NUDGES, why: format!("{why}; sending \".\" and asking again") });
+                    self.join(self::said("user", ".".into()))?;
+                    self.logged();
+                    continue;
+                }
+                stepped => { nudges = 0; stepped? }
+            };
             loops = if stepped == Stepped::Looped { loops + 1 } else { 0 };
             if loops == LOOPS { return Err(LOOPED.into()) }
             if stepped == Stepped::Called { self.take_queued()? }

@@ -396,6 +396,40 @@ fn sign_in_and_turn_use_the_registered_plan() {
     std::fs::create_dir(root.join("reopened")).unwrap();
     std::fs::copy(app.turn_status_path(failure), app.turn_status_path("reopened")).unwrap();
     assert_eq!(app.ask_session("reopened", Msg::Status).2, error);
+    // A request ChatGPT blocks is answered with a "." from the user and asked again, three times in a row at most.
+    let blocked = json!({"type":"error","error":{"code":"invalid_request_error","message":"Request blocked."}});
+    let blocked = format!("data: {blocked}\n\n");
+    let mut unchunked = profile.clone();
+    unchunked.config.target_chunk_tokens = 1e9; // no memory forms after the turn, so its requests are only the turn's
+    let turn = |name: &str| {
+        std::fs::create_dir(root.join(name)).unwrap();
+        settings::write(&app.profile_path(name), &unchunked).unwrap();
+        let (events, heard) = mpsc::channel();
+        app.ask_session(name, |reply| Msg::Follow(events, reply));
+        let job = app.ask_session(name, |reply| Msg::Job(Job::Say { text: Some("Is the empty set a subset of every set?".into()) }, reply));
+        let (mut retries, mut ended) = (0, None);
+        loop {
+            match heard.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Retry { why, .. } if why.contains("Request blocked") => retries += 1,
+                Event::End(why) => ended = Some(why),
+                Event::Done(id) if id == job => break,
+                _ => {}
+            }
+        }
+        let said: Vec<String> = app.session(name).span("messages", 0, app.session(name).count("messages") - 1)
+            .filter(|m| m["participant"] == "user").filter_map(|m| m["content"][0]["text"].as_str().map(str::to_string)).collect();
+        (retries, ended.unwrap(), said)
+    };
+    for _ in 0..2 { mock.reply(&format!("{API}/responses"), 200, &blocked); }
+    mock.reply(&format!("{API}/responses"), 200, stream);
+    let (retries, ended, said) = turn("nudged");
+    assert_eq!((retries, ended), (2, None));
+    assert_eq!(said[said.len() - 2..], [".".to_string(), ".".to_string()]);
+    for _ in 0..4 { mock.reply(&format!("{API}/responses"), 200, &blocked); }
+    let (retries, ended, said) = turn("stubborn");
+    assert_eq!(retries, 3);
+    assert!(ended.as_deref().is_some_and(|e| e.contains("Request blocked")), "{ended:?}");
+    assert_eq!(said.iter().filter(|t| *t == ".").count(), 3);
     let refresh_index = mock.requests.lock().unwrap().len();
     // Two sessions near expiry must spend the rotating refresh token just once.
     settings::change_global(&path, |all| {
