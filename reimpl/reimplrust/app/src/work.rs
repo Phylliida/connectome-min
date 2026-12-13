@@ -11,7 +11,7 @@
 //! hub what the pages following the job see (Msg). The user can stop a turn: it ends where it is
 //! (Worker::stopped). A Claude Code session's turn is Claude Code's instead (claude.rs).
 
-use crate::{api::brief, boards, channels, claude, guard, jobs, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
+use crate::{api::brief, boards, channels, claude, guard, jobs, claude_memory::Remembering, companion::{self, Heard, How}, context, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
 use connectome::{blocks::{density_tokens, raw_tokens, At}, config::Config, drive::{append, current, drive}, emit::{answer, select, Fit, Reader, Refusal}, json::{self, sparse, Json, Value}, obj};
 use connectome::{memory::{l1s_due, stalled, Host, Request, INTERRUPTED}, planner::Node, store::Session, turns::Turn};
 use serde::Serialize;
@@ -76,7 +76,7 @@ pub struct Setup {
     definitions: Option<Value>,
     system: Option<String>,
     pub overhead: f64,
-    context: String,
+    context: context::Sections,
 }
 
 impl Setup {
@@ -406,7 +406,7 @@ pub struct Worker<'a> {
     pub taken: &'a Cell<u64>, // how many jobs the thread has taken from `jobs`
     pub later: &'a RefCell<VecDeque<(u64, Job)>>,
     sent: &'a RefCell<Option<Sent>>, // the last request the session's steps sent
-    told: &'a RefCell<Option<String>>, // what the session's last context message says, after a restart known again from the log (context::last)
+    told: &'a RefCell<Option<context::Told>>, // what the session's context messages have said, after a restart known again from the log (context::last)
     remembered: u64,                  // the memories the session had as the job began, for the pages' count of those it forms (Memory)
 }
 
@@ -535,9 +535,11 @@ impl Worker<'_> {
     /// The context message appended if it says what the last one didn't (context.rs); whether it was.
     fn update_context(&self, setup: &Setup) -> bool {
         let told = self.told.borrow_mut().get_or_insert_with(|| context::last(&self.s)).clone();
-        if told == setup.context { return false }
-        append(&self.s, &said(CONTEXT, setup.context.clone()), &setup.settings.config);
-        *self.told.borrow_mut() = Some(setup.context.clone());
+        let Some(message) = context::message(&told, &setup.context, context::folded(&self.s)) else { return false };
+        let (text, whole) = (message["content"][0]["text"].as_str().unwrap_or("").to_string(), message["content"][1]["whole"] == true);
+        append(&self.s, &message, &setup.settings.config);
+        let at = self.s.count("messages") - 1;
+        *self.told.borrow_mut() = Some(context::Told { sections: Some(setup.context.clone()), text, whole: if whole { Some(at) } else { told.whole } });
         true
     }
 
@@ -677,23 +679,25 @@ impl Worker<'_> {
         // a context that folds (past fold_above) short of fold_to is refused, which escalates the session, so the
         // memories it waits for form at once, as many as it takes: while one forms, and while memories can make
         // the room (the head, the messages no chunk holds yet and the tail fit without them); if they can't, it goes as it
-        // is, if the window takes it
+        // is, if the window takes it, the memories it waits for forming while they can make it fit there
         // (a reply without a memory is tried again, attempt_limit times since the log grew, and then a lift goes
         // past it; a call that fails would fail again)
         let mut failed = None;
-        while let Err(r) = &compiled && r.actual > r.budget && r.head + r.open + r.tail <= r.budget {
-            match self.form(setup) {
-                Formed::Memory => compiled = select(s, &fit, current(s), cfg),
-                Formed::Unused(why) => failed = Some(why),
-                Formed::Nothing => break,
-                Formed::Failed(why) => {
-                    failed = Some(why);
-                    break;
+        for fit in [fit, Fit { reach: false, ..fit }] {
+            if let Err(r) = &compiled && r.actual > r.budget && !fit.reach {
+                compiled = select(s, &fit, current(s), cfg);
+            }
+            while let Err(r) = &compiled && r.actual > r.budget && r.head + r.open + r.tail <= r.budget {
+                match self.form(setup) {
+                    Formed::Memory => compiled = select(s, &fit, current(s), cfg),
+                    Formed::Unused(why) => failed = Some(why),
+                    Formed::Nothing => break,
+                    Formed::Failed(why) => {
+                        failed = Some(why);
+                        break;
+                    }
                 }
             }
-        }
-        if let Err(r) = &compiled && r.actual > r.budget {
-            compiled = select(s, &Fit { reach: false, ..fit }, current(s), cfg);
         }
         if self.stopped() { return Err(STOPPED.into()) } // before the request
         let explained = |r: Refusal| refused(&r, setup) + &failed.or_else(|| stalled(s, cfg)).map_or(String::new(), |why| format!(" A memory it waits for doesn't form: {why}."));

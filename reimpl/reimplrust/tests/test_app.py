@@ -127,7 +127,7 @@ class Mock(BaseHTTPRequestHandler):
             return self.problem(f'prompt is too long: {prompt} tokens and {request["max_tokens"]} to answer in a window of {seen["limit"]}')
         messages = request['messages']
         seen['requests'].append((request.get('system') or '', [t['name'] for t in request.get('tools') or []]))
-        spoken = lambda m: [b.get('text', '') for b in m['content'] if b['type'] == 'text' and not b['text'].startswith(CONTEXT_SAYS)]   # what's said, not the context message
+        spoken = lambda m: [b.get('text', '') for b in m['content'] if b['type'] == 'text' and not b['text'].startswith((CONTEXT_SAYS, CHANGES_SAY))]   # what's said, not the context message
         last = ' '.join(spoken(messages[-1]))
         last = re.sub(r'^\s*\S+ (?:ended its turn|sends you a message while it works|asks you, and waits for your answer):\n\n', '', last)   # from a session's partner: what it says
         last = re.sub(r'^\s*(?:\S+|The user) posted in #\S+:\n\n([\s\S]*)\n\n\(To reply in #\S+, use message_channel [^\n]*\)(?:\n\nAbout #\S+: [\s\S]*)?$', r'\1', last)   # a post in a channel: what it says
@@ -524,6 +524,7 @@ def say(port, name, text, answers=None) -> tuple[str, str, list[float]]:
 
 STAGES = ['prefill', 'thinking', 'generating']
 CONTEXT_SAYS = 'Current context (it replaces any earlier one):'   # how a context message starts (context.rs)
+CHANGES_SAY = "What's changed in your context since the last context message"   # how one that says only what changed starts
 
 
 def misreported(heard, layers):
@@ -1676,7 +1677,7 @@ def queued(tls, ca) -> str:
                     break
         told, state = call(port, '/api/s/waiting/messages?from=0'), call(port, '/api/s/waiting')
         kinds = [(m['participant'], [b['type'] for b in m['content'] if b['type'] != 'thinking']) for m in told]
-        if kinds != [('context', ['text']), ('user', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
+        if kinds != [('context', ['text', 'context_state']), ('user', ['text']), ('assistant', ['text', 'tool_use']), ('user', ['tool_result']), ('user', ['text']), ('user', ['text']), ('assistant', ['text'])] \
                 or [words(m) for m in told[4:6]] != texts or not words(told[6]).startswith('Reply') or state['queued'] or state['running'] \
                 or {'logged': 6} not in heard or heard.index({'logged': 6}) > next(i for i, e in enumerate(heard) if 'text' in e and i > heard.index({'logged': 4})):   # told before the reply to them streams
             raise SystemExit(f'messages queued while a call waited joined the log as {[(m["participant"], words(m)[:24]) for m in told]}, the queue {state["queued"]}')
@@ -3118,7 +3119,8 @@ def contexted(tls, ca) -> str:
         if len(changed) != 2 or 'The user has changed your system prompt. It now reads:\n\nKeep the light, and log the ships.' not in changed[1] \
                 or f'Your workspace is {work}: bash, edit and read_image work there' not in changed[1] or 'read_image (' in changed[1]:
             raise SystemExit(f'after the settings changed, the context messages said {changed}')
-        if forked[-1:] == changed[-1:] or f'You are the session wren-beta, a fork of wren-alpha from its message {at}.' not in forked[-1] or 'log the ships' not in forked[-1]:
+        if forked[-1:] == changed[-1:] or f'You are the session wren-beta, a fork of wren-alpha from its message {at}.' not in forked[-1] or not forked[-1].startswith(CHANGES_SAY) \
+                or 'log the ships' in forked[-1]:   # only what changed: its name; the parent's whole message is still in its context
             raise SystemExit(f'the fork\'s context messages said {forked}')
         return f'a session\'s prompt kept through a new system prompt, a workspace, images and a fork, its {len(names)} tools declared from the first; {len(changed)} context messages, and its fork\'s'
     finally:

@@ -1578,6 +1578,7 @@ class Message extends Component {
         case 'hidden_reasoning': return m.content[j - 1]?.type === b.type ? null : html`<small>Hidden reasoning</small>`;
         case 'tool_use': return html`<${Card} call=${b} result=${results[calls.indexOf(b)]} asking=${asked[calls.indexOf(b)]} running=${running[calls.indexOf(b)]} />`;
         case 'tool_result': return joined[j] ? null : html`<${Card} result=${b} />`;   // its call isn't on the page
+        case 'context_state': return null;   // a context message's sections, for the server
         default: return html`<div class="bubble" data-kind=${b.type}>${note(b)}</div>`;
       }
     };
