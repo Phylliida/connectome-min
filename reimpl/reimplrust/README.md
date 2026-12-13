@@ -224,7 +224,7 @@ read from the pings alone, never counted by a clock that runs: each ping counts 
 most 2 minutes, so steady work counts whole, a pause longer than 2 minutes counts 2, and pings from
 two pages at once count once. The page splits that at its local midnights, so a stretch that crosses
 one goes to both days, and a day is as long as the clocks make it (23 or 25 hours when they change).
-Only what's done on the page counts: reading without touching anything counts 2 minutes, and work
+A session's settings can say it's not coding ("Not coding"): from when that's on, a ping while the page shows it is logged `{"at": …, "coding": false}`, and its time, until the next ping of either kind, goes apart, shown as "not coding" in the calendar's day and left out of the totals; turning it on or off doesn't change time already logged. Only what's done on the page counts: reading without touching anything counts 2 minutes, and work
 outside the harness none.
 
 Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,

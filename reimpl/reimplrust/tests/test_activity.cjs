@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const ui = fs.readFileSync(path.join(__dirname, '../app/src/ui.html'), 'utf8');
 const code = ui.slice(ui.indexOf('// the timer (activity.rs)'), ui.indexOf("// the timer's end"));
-const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks})', {
+const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks, hours})', {
   window: { addEventListener() {} }, document: {}, setInterval() {}, fetch() {}, api() {}, html() {}, redraw() {}, draw() {}, page: {},
 });
 const local = (text) => new Date(text).getTime();   // a local time, as 2026-03-08T01:30
@@ -53,4 +53,8 @@ test('a work week starts on Saturday, and the calendar shows whole weeks', () =>
     assert.equal(new Set(keys).size, keys.length, month);   // no day twice, even where the clocks change
     assert.ok(keys.includes(month) && keys.every((k, i) => i === 0 || timer.nextDay(weeks.flat()[i - 1]) === weeks.flat()[i]), month);
   }
+});
+
+test('time reads in hours and minutes, and a little under a minute shows', () => {
+  assert.deepEqual([0, 20e3, 30e3, 60e3, 59 * M, 60 * M, 61 * M, 25 * H].map(timer.hours), ['0m', '<1m', '1m', '1m', '59m', '1h 00m', '1h 01m', '25h 00m']);
 });

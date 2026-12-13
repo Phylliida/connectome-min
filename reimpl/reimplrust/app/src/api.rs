@@ -146,11 +146,15 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
-        ("POST", ["api", "activity"]) => activity::ping(&app.root).map(|at| Some(obj! {"at" => at})),   // the user did something on a page (activity.rs)
+        ("POST", ["api", "activity"]) => { // the user did something on a page (activity.rs), in the session it shows, if it shows one
+            let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
+            activity::ping(&app.root, !shown.is_some_and(|s| s.not_coding)).map(|at| Some(obj! {"at" => at}))
+        }
         ("GET", ["api", "activity"]) => { // the stretches worked from `from` to `to` (milliseconds since 1970), and now, by the server's clock
             let now = activity::ping_time();
             let stretches = activity::between(&app.root, query.get("from").copied().unwrap_or(0), query.get("to").copied().unwrap_or(u64::MAX), now);
-            Ok(Some(obj! {"now" => now, "window" => activity::WINDOW, "stretches" => stretches.into_iter().map(|(a, b)| vec![a, b]).collect::<Vec<_>>()}))
+            let kind = |coding: bool| stretches.iter().filter(|s| s.2 == coding).map(|&(a, b, _)| vec![a, b]).collect::<Vec<_>>();
+            Ok(Some(obj! {"now" => now, "window" => activity::WINDOW, "stretches" => kind(true), "other" => kind(false)}))
         }
         ("GET", ["api", "chatgpt", "usage"]) => crate::plan_usage::report(app).map(Some),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),

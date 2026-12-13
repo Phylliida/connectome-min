@@ -188,6 +188,8 @@ pub struct SessionSettings {
     #[serde(default)] pub schedule: bool,
     // whether its job tools work (run_job, jobs, stop_job: jobs.rs): declared in every session, failing while this is off; Claude Code's always work
     #[serde(default)] pub jobs: bool,
+    // whether the user's time in it isn't coding: their pings here count apart from the timer's (activity.rs), from when it's set on
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub not_coding: bool,
     // whether its shell commands are checked before they run, a risky one asking first and a destructive one refused (guard.rs)
     #[default(true)] #[serde(default = "on")] pub guard: bool,
     pub allow: BTreeSet<String>,          // the tools that run without asking
