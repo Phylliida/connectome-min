@@ -303,6 +303,7 @@ const page = {
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
   sandbox: { ro: [], rw: [], network: true },   // what a sandboxed command sees besides its workspace (settings.json's sandbox)
+  search: null,                           // what web_search asks: a SearXNG server's address, a ChatGPT account's provider, or nothing
   folders: [],                            // the folders a workspace path being typed can go on to (offer)
   board: null,                            // the board the page shows, as the server last read it (refresh)
   task: null,                             // the task open in its dialog: {file, data (as the server last read it), error}
@@ -1151,15 +1152,15 @@ function creating() {
 // whether sessions can chat on a provider: it has a key, or it's Claude Code (a command), which logs in itself
 const ready = (p) => p.key || p.command || p.chatgpt?.connected;
 
-// the settings, in a dialog in the middle of the page (page.settings), on four tabs: the providers, a
+// the settings, in a dialog in the middle of the page (page.settings), on five tabs: the providers, a
 // card per provider sessions choose from, then one that adds a provider; the presets (Presets); the
-// transcription (Transcription); and the sandbox (SandboxFolders)
+// transcription (Transcription); the sandbox (SandboxFolders); and web search (Search)
 function Settings() {
   const open = page.settings, keyless = !page.providers.some(ready);
   const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; draw(); }}>${title}</button>`;
   return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
-    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}</div>
-    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : html`
+    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}${tab('search', 'Search')}</div>
+    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : open.tab === 'search' ? html`<${Search} />` : html`
       ${keyless && html`<small>Connect a ChatGPT account or add an API provider.</small>`}
       ${page.providers.map((p) => p.chatgpt ? html`<${ChatGPT} key=${p.name} p=${p} />` : html`<${Provider} key=${p.name} p=${p} />`)}
       <${ChatGPT} />
@@ -1256,7 +1257,7 @@ function Transcription() {
   const save = async (e) => {
     e.preventDefault();
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/transcription', { key: e.target.elements.key.value }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/transcription', { key: e.target.elements.key.value }));
       open.notes.transcription = 'Saved.';
       e.target.reset();   // the key blank again
     } catch (err) { open.notes.transcription = err.message; }
@@ -1279,7 +1280,7 @@ function SandboxFolders() {
     e.preventDefault();
     const { ro, rw, network } = e.target.elements, lines = (t) => t.value.split('\n').map((l) => l.trim()).filter(Boolean);
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/sandbox', { ro: lines(ro), rw: lines(rw), network: network.checked }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/sandbox', { ro: lines(ro), rw: lines(rw), network: network.checked }));
       open.notes.sandbox = 'Saved: the next command sees it.';
     } catch (err) { open.notes.sandbox = err.message; }
     draw();
@@ -1291,6 +1292,33 @@ function SandboxFolders() {
       <label>Read-write folders, one a line <textarea name="rw" rows="3" spellcheck="false" defaultValue=${sb.rw.join('\n')}></textarea></label>
       <label><input name="network" type="checkbox" defaultChecked=${sb.network} /> Network</label>
       <div class="buttons"><small>${open.notes.sandbox}</small><button class="primary">Save</button></div>
+    </form>`;
+}
+
+// what every session's web_search asks (Claude Code's too, as mcp__connectome__web_search): a SearXNG
+// server, by its address, a signed-in ChatGPT account, or nothing; saved by its button, for the next call
+function Search() {
+  const open = page.settings, accounts = page.providers.filter((p) => p.chatgpt?.connected).map((p) => p.name);
+  const searxng = page.search && !accounts.includes(page.search) ? page.search : '';
+  const save = async (e) => {
+    e.preventDefault();
+    const { via, address } = e.target.elements, search = via.value === 'searxng' ? address.value.trim() : via.value;
+    try {
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/search', { search: search || null }));
+      open.notes.search = 'Saved: the next search goes there.';
+    } catch (err) { open.notes.search = err.message; }
+    draw();
+  };
+  return html`
+    <small>Every session's web_search tool asks this, whatever its model: Claude Code's too, as mcp__connectome__web_search. A ChatGPT account searches with OpenAI's web search, its fast model writing up what it finds with the sources, on that account's plan.</small>
+    <form class="card settings" id="search-setting" onSubmit=${save}>
+      <label>Search with <select name="via" onChange=${(e) => { e.target.form.elements.address.disabled = e.target.value !== 'searxng'; }}>
+        <option value="" selected=${!page.search}>Nothing: web_search is off</option>
+        <option value="searxng" selected=${!!searxng}>A SearXNG server</option>
+        ${accounts.map((a) => html`<option value=${a} selected=${a === page.search}>ChatGPT: ${a}</option>`)}
+      </select></label>
+      <label>SearXNG server's address <input name="address" placeholder="http://10.0.0.139:8288" defaultValue=${searxng} disabled=${!searxng} /></label>
+      <div class="buttons"><small>${open.notes.search}</small><button class="primary">Save</button></div>
     </form>`;
 }
 
@@ -1945,7 +1973,7 @@ async function member(name, change) {
 }
 
 async function loadSettings() {
-  ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/settings'));
+  ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/settings'));
   redraw();
 }
 
@@ -2028,7 +2056,7 @@ function opening(tab = 'providers') {
 async function provide(card, body) {
   const open = page.settings;
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/settings', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/settings', body));
     open.notes[card] = '';
     open.notes[body.name.trim()] = 'Saved.';
     if (!card) open.made++;
@@ -2043,7 +2071,7 @@ async function provide(card, body) {
 async function changePreset(body) {
   const open = page.settings ?? {};   // the dialog may have closed before a pause's save (tune)
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox } = await api('/api/presets', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/presets', body));
     open.note = 'Saved.';
     return true;
   } catch (err) {

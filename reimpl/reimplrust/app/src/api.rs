@@ -136,6 +136,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         ("POST", ["api", "presets"]) => app.ask(|reply| Routed::Preset(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "transcription"]) => app.ask(|reply| Routed::Transcription(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "sandbox"]) => app.ask(|reply| Routed::Sandbox(body.clone(), reply)).map(|all| Some(all.shown())),
+        ("POST", ["api", "search"]) => app.ask(|reply| Routed::Search(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "transcription", "open"]) => transcription::open(app).map(Some),
         ("POST", ["api", "sessions"]) => create(app, &body).map(Some),
         ("POST", ["api", "folders"]) => Ok(Some(Value::from(folders(body["path"].as_str().unwrap_or(""))))),

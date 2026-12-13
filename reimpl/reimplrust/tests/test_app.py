@@ -1354,6 +1354,12 @@ def transcribed(port, root, base):
     if changed != {'ro': [*sandbox['ro'], '/srv/models', '~/data'], 'rw': ['/tmp'], 'network': False} or json.loads(Path(root, 'settings.json').read_text())['sandbox'] != changed:
         raise SystemExit(f'the sandbox, changed, shows as {changed}, settings.json has {json.loads(Path(root, "settings.json").read_text())["sandbox"]}')
     call(port, '/api/sandbox', sandbox)
+    searching = call(port, '/api/settings')['search']   # what web_search asks: a SearXNG server, a ChatGPT account, or nothing
+    refused('/api/search', {'search': 'default'}, 'or a ChatGPT account')   # a provider, but not a ChatGPT account's
+    refused('/api/search', {'search': 'ftp://example'}, 'or a ChatGPT account')
+    if call(port, '/api/search', {'search': ' '})['search'] is not None or call(port, '/api/search', {'search': 'http://localhost:1/'})['search'] != 'http://localhost:1/':
+        raise SystemExit('the search setting does not take a blank, or a SearXNG address')
+    call(port, '/api/search', {'search': searching})
     refused('/api/transcription/open', {}, 'add a Speechmatics API key')
     refused('/api/transcription', {'key': ' '}, 'a Speechmatics API key')
     if (shown := call(port, '/api/transcription', {'key': 'wrong-key'})['transcription']) != {'key': True} or 'wrong-key' in json.dumps(call(port, '/api/settings')):
@@ -2510,7 +2516,7 @@ def clauded(tls, ca) -> str:
         call(port, '/api/channels', {'name': 'lounge'})   # in a channel, Claude Code posts there with this server's tool, which it runs without asking
         call(port, '/api/s/cc/channel', {'channel': 'lounge', 'per_day': 5})
         asked = len(seen['asked'])
-        if (said := say(port, 'cc', 'post lounge hi from claude')[0]) != "Listed ['message_channel', 'run_job', 'jobs', 'stop_job'], initialized 202." or seen['asked'][asked:] \
+        if (said := say(port, 'cc', 'post lounge hi from claude')[0]) != "Listed ['message_channel', 'run_job', 'jobs', 'stop_job', 'web_search'], initialized 202." or seen['asked'][asked:] \
                 or [(p['from'], p['text']) for p in call(port, '/api/c/lounge/posts')] != [('cc', 'hi from claude')]:
             raise SystemExit(f'Claude Code\'s post said {said!r}, asked about {seen["asked"][asked:]}, the channel has {call(port, "/api/c/lounge/posts")}')
         # the session's MCP server answers only with the session's token, which Claude Code got in its config; without it, 403

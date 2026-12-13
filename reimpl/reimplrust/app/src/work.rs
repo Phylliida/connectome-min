@@ -92,7 +92,7 @@ impl Setup {
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
         let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
-        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, all.search.as_deref(), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
+        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
         let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);
         let gone = context::gone(&prompt, &tools);
@@ -333,9 +333,9 @@ fn pieces<'a>(s: &Session, turns: &[Turn], from: usize, copying: Copying<'a>, re
 
 /// A session's tools: bash (unless --no-bash), edit and read_image in its `workspace`, edit and
 /// read_image reaching its `boards`' folders too, all in `sandbox` if given, declared but failing
-/// without a workspace, and read_image failing unless it takes `images`; web_search, failing unless
-/// settings.json names a SearXNG server (`searching`); then the MCP servers'.
-pub fn toolbox(app: &App, workspace: Option<&Path>, sandbox: Option<Sandbox>, images: bool, searching: Option<&str>, boards: &[PathBuf]) -> Toolbox {
+/// without a workspace, and read_image failing unless it takes `images`; web_search (`web`: search.rs's
+/// toolbox); then the MCP servers'.
+pub fn toolbox(app: &App, workspace: Option<&Path>, sandbox: Option<Sandbox>, images: bool, web: Toolbox, boards: &[PathBuf]) -> Toolbox {
     let why = "it has no workspace; the user can set one in the session's settings";
     let (bash, edit, image) = match workspace {
         Some(dir) => (bash::tool(dir.into(), app.limit, sandbox.clone()), edit::tool(dir.into(), boards.to_vec(), app.limit, sandbox.clone()), image::tool(dir.into(), boards.to_vec(), app.limit, sandbox)),
@@ -343,7 +343,6 @@ pub fn toolbox(app: &App, workspace: Option<&Path>, sandbox: Option<Sandbox>, im
     };
     let bash = if app.bash { bash } else { Toolbox::default() };
     let image = if images { image } else { image::unavailable(context::IMAGES_OFF) };
-    let web = searching.map_or_else(|| search::unavailable(context::NO_SEARCH), |base| search::tool(base.into(), app.agent.clone(), app.limit));
     bash + edit + image + web + mcp::toolbox(&app.mcp)
 }
 

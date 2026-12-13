@@ -141,8 +141,8 @@ since one holds the keys:
   page offers the folders it can go on to, from `POST /api/folders`); the page's Settings, on its
   Presets tab, edits a preset's main fields as a session's are edited and refused, adds one as a
   copy of another, and deletes them, all but `default`, and changing one changes no session made
-  before; `sandbox`, what a sandboxed command sees besides its workspace: folders read-only (`ro`) and read-write (`rw`), absolute or from `~/`, and whether it has the `network` (the page's Settings edits them, on its Sandbox tab; read again at each command, so a change needs no restart); `search`, a SearXNG
-  server's address (say `http://10.0.0.139:8288`), which gives sessions the `web_search` tool; and
+  before; `sandbox`, what a sandboxed command sees besides its workspace: folders read-only (`ro`) and read-write (`rw`), absolute or from `~/`, and whether it has the `network` (the page's Settings edits them, on its Sandbox tab; read again at each command, so a change needs no restart); `search`, what the `web_search` tool asks: a SearXNG
+  server's address (say `http://10.0.0.139:8288`), or a ChatGPT account's provider name (the page's Settings sets it, on its Search tab); and
   `transcription`, Speechmatics' real-time transcription, which the Record button uses (the
   paperclip below it, Attach, uploads files into the session's `WORKSPACE/uploads`, up to 512 MiB
   each, a taken name numbered, and writes where each went into the message box): its API `key`
@@ -204,9 +204,9 @@ may touch), `read_image` (failing while the session's `images` is off: an image 
 as `edit` finds files and read as it reads them, given back as an image after its path; it takes PNG,
 JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3.75 MB, 5 MB in
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
-request after it; off by default for the same reason, for models that take no images; its card on the page, opened, shows the image from its file, if it's still in a workspace, never from the log), `web_search` (failing unless settings.json names a SearXNG server: a query asked through its JSON
+request after it; off by default for the same reason, for models that take no images; its card on the page, opened, shows the image from its file, if it's still in a workspace, never from the log), `web_search` (failing unless settings.json's `search` names where to search, the same tool in every session whatever its model, and given to Claude Code sessions as `mcp__connectome__web_search`: on a SearXNG server, a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
-back as text, each one's title, address, date when known and excerpt; one search every 10 s at most, across all sessions, a call waiting for its turn), `ask_user` (failing while the
+back as text, each one's title, address, date when known and excerpt, one search every 10 s at most, across all sessions, a call waiting for its turn; on a ChatGPT account, a request to its fast model (`gpt-6-luna`, else `gpt-5.6-luna`, else its first) at low effort with OpenAI's hosted web search, whose report of what the sources say comes back as text, followed by the pages it cites, on the account's plan and not in the session's costs), `ask_user` (failing while the
 session's `questions` is off: one to four questions, each with two to four options to pick, one or
 several, which the page shows as Claude Code's questions are shown, with Other, an answer of your own
 that's picked like the options (typing there picks it; blank, it gives nothing), and notes; the call's

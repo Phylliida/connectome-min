@@ -16,7 +16,7 @@ pub struct Settings {
     // the one named default, which stays, when none is
     pub presets: BTreeMap<String, SessionSettings>,
     pub sandbox: Sandbox,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub search: Option<String>, // a SearXNG server, which web_search asks
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub search: Option<String>, // what web_search asks: a SearXNG server's address, or a ChatGPT account's provider (tools/search.rs)
     #[serde(default)] pub transcription: Transcription,
 }
 
@@ -38,7 +38,20 @@ impl Settings {
     pub fn shown(&self) -> Value {
         let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "chatgpt" => p.chatgpt.as_ref().map(|a| a.shown()), "models" => p.models.clone(), "command" => p.command.clone()}));
         let transcription = obj! {"key" => !self.transcription.key.is_empty()};
-        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription, "sandbox" => serde_json::to_value(&self.sandbox).expect("settings are JSON")}
+        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription, "sandbox" => serde_json::to_value(&self.sandbox).expect("settings are JSON"), "search" => self.search.clone()}
+    }
+
+    /// What web_search asks set to what `v` gives (`search`): a SearXNG server's address, a ChatGPT
+    /// account's provider, or null (blank) for nothing.
+    pub fn searching(&mut self, v: &Value) -> Result<(), String> {
+        let search = v["search"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(s) = &search
+            && !s.starts_with("http://") && !s.starts_with("https://") && self.providers.get(s).is_none_or(|p| p.chatgpt.is_none())
+        {
+            return Err(format!("{s}: search with a SearXNG server, by an address starting http:// or https://, or a ChatGPT account"));
+        }
+        self.search = search;
+        Ok(())
     }
 
     /// The sandbox's folders set to what `v` gives: `ro` and `rw`, each a list of paths, absolute or from

@@ -1,5 +1,6 @@
 //! The tools connectome-web gives a Claude Code session of its own, which Claude Code doesn't have:
-//! its channels' (message_channel, channels.rs) and its jobs' (run_job, jobs, stop_job: jobs.rs). This server serves them to it as an MCP server named
+//! its channels' (message_channel, channels.rs), its jobs' (run_job, jobs, stop_job: jobs.rs), and
+//! web_search, as settings.json's search has it (tools/search.rs). This server serves them to it as an MCP server named
 //! `connectome` (the Model Context Protocol's streamable HTTP: a JSON-RPC message per POST, answered
 //! with JSON) at /mcp/SESSION, which a turn gives Claude Code with --mcp-config, headed as a POST to this
 //! server must be, and with the session's token (token), without which it isn't answered, so one
@@ -7,7 +8,7 @@
 //! mcp__connectome__NAME, and runs one that doesn't ask the user first without asking (--allowedTools),
 //! as a session of connectome-web's own does.
 
-use crate::{channels, jobs, tools::Toolbox, App};
+use crate::{channels, jobs, tools::{search, Toolbox}, App};
 use connectome::{json::{self, sparse, Value}, obj};
 use std::hash::{BuildHasher, Hasher};
 
@@ -15,7 +16,10 @@ use std::hash::{BuildHasher, Hasher};
 const SERVER: &str = "connectome";
 
 /// The session's tools served to its Claude Code.
-fn tools(app: &App, name: &str) -> Toolbox { channels::tools(app, name) + jobs::tools(app, name) }
+fn tools(app: &App, name: &str) -> Toolbox {
+    let web = app.settings().map_or_else(|why| search::unavailable(&why), |all| search::toolbox(app, &all));
+    channels::tools(app, name) + jobs::tools(app, name) + web
+}
 
 /// What Claude Code calls tool `tool` of the server.
 pub fn called(tool: &str) -> String { format!("mcp__{SERVER}__{tool}") }
