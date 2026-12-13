@@ -150,12 +150,34 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
             let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
             activity::ping(&app.root, !shown.is_some_and(|s| s.not_coding)).map(|at| Some(obj! {"at" => at}))
         }
-        ("GET", ["api", "activity"]) => { // the stretches worked from `from` to `to` (milliseconds since 1970), and now, by the server's clock
+        ("GET", ["api", "activity"]) => { // the stretches worked from `from` to `to` (milliseconds since 1970), here and on the linked harnesses
+            let (from, to) = (query.get("from").copied().unwrap_or(0), query.get("to").copied().unwrap_or(u64::MAX));
+            let addresses = app.settings().map(|all| all.linked).unwrap_or_default();
+            let asked: Vec<_> = std::thread::scope(|scope| { // all at once, so one that doesn't answer holds the rest up only its own while
+                let asking: Vec<_> = addresses.iter().map(|a| scope.spawn(|| activity::linked(&app.agent, a, from, to))).collect();
+                asking.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("asking it failed".into()))).collect()
+            });
+            let (mut others, mut missing, mut skewed) = (vec![], vec![], vec![]);
+            for (address, answer) in addresses.iter().zip(asked) {
+                match answer {
+                    Ok((pings, skew)) => {
+                        if skew.abs() > activity::SKEW { skewed.push(obj! {"address" => address.as_str(), "ms" => skew}) }
+                        others.push(pings);
+                    }
+                    Err(why) => { missing.push(obj! {"address" => address.as_str(), "why" => why}); others.push(vec![]) }
+                }
+            }
             let now = activity::ping_time();
-            let stretches = activity::between(&app.root, query.get("from").copied().unwrap_or(0), query.get("to").copied().unwrap_or(u64::MAX), now);
-            let kind = |coding: bool| stretches.iter().filter(|s| s.2 == coding).map(|&(a, b, _)| vec![a, b]).collect::<Vec<_>>();
-            Ok(Some(obj! {"now" => now, "window" => activity::WINDOW, "stretches" => kind(true), "other" => kind(false)}))
+            let stretches = activity::between(&app.root, others, from, to, now);
+            let kind = |coding: bool| stretches.iter().filter(|s| s.2 == coding).map(|&(a, b, _, whose)| vec![a, b, whose as u64]).collect::<Vec<_>>();
+            Ok(Some(obj! {"now" => now, "window" => activity::WINDOW, "harnesses" => addresses, "stretches" => kind(true), "other" => kind(false), "missing" => missing, "skewed" => skewed}))
         }
+        ("GET", ["api", "activity", "pings"]) => { // this harness's own pings that can count in [from, to), for a harness it's linked to: never its links'
+            let (from, to) = (query.get("from").copied().unwrap_or(0), query.get("to").copied().unwrap_or(u64::MAX));
+            let pings: Vec<Value> = activity::own(&app.root, from, to).into_iter().map(|(at, coding)| Value::from(vec![Value::from(at), Value::from(coding)])).collect();
+            Ok(Some(obj! {"now" => activity::ping_time(), "pings" => pings}))
+        }
+        ("POST", ["api", "activity", "linked"]) => app.ask(|reply| Routed::Linked(body.clone(), reply)).map(|all| Some(all.shown())),
         ("GET", ["api", "chatgpt", "usage"]) => crate::plan_usage::report(app).map(Some),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "chatgpt", "share-page"]) => crate::share::fetch_page(&app.agent, body["link"].as_str().unwrap_or("")).map(|html| Some(Value::String(html))),

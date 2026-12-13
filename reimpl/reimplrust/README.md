@@ -228,6 +228,16 @@ read from the pings alone, never counted by a clock that runs: each ping counts 
 most 2 minutes, so steady work counts whole, a pause longer than 2 minutes counts 2, and pings from
 two pages at once count once. The page splits that at its local midnights, so a stretch that crosses
 one goes to both days, and a day is as long as the clocks make it (23 or 25 hours when they change).
+The timer can be linked to your harnesses on other computers (the calendar's "Linked harnesses",
+settings.json's `linked`: addresses like `http://10.0.0.140:3001`): as the page asks for its time,
+the server asks each of them for its own pings (`GET /api/activity/pings`, which never asks further,
+so harnesses linked both ways don't loop) and makes the stretches from all of them together, so time
+on two computers at once counts once. The calendar colors each harness's share of a day and its
+stretches on the day's timeline. One that doesn't answer within 4 s is left out, and the timer says
+so (⚠, and why in the calendar); nothing of another's is kept, so its time is back whole once it
+answers. Each harness stamps its pings with its own clock: one whose clock is more than 30 s off
+this one's, the calendar warns of. Link each to the other to see the shared time on both.
+
 A session's settings can say it's not coding ("Not coding"): from when that's on, a ping while the page shows it is logged `{"at": …, "coding": false}`, and its time, until the next ping of either kind, goes apart, shown as "not coding" in the calendar's day and left out of the totals; turning it on or off doesn't change time already logged. Only what's done on the page counts: reading without touching anything counts 2 minutes, and work
 outside the harness none.
 

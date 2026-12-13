@@ -18,6 +18,8 @@ pub struct Settings {
     pub sandbox: Sandbox,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub search: Option<String>, // what web_search asks: a SearXNG server's address, or a ChatGPT account's provider (tools/search.rs)
     #[serde(default)] pub transcription: Transcription,
+    // other harnesses whose timers this one's shows with its own, by address, as http://10.0.0.140:3001 (activity.rs)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub linked: Vec<String>,
 }
 
 impl Settings {
@@ -30,7 +32,7 @@ impl Settings {
         let config = Config { summary_participant: "assistant".into(), head_window_tokens: 10000.0, recent_window_tokens: 20000.0, target_chunk_tokens: 15000.0, min_merge_memories: 3, compression_max_tokens: Some(20000.0), ..Config::default() };
         let providers = BTreeMap::from([("default".into(), Provider { base, key: String::new(), models: vec![defaults.model.clone()], command: None, chatgpt: None })]);
         let preset = SessionSettings { window: 210000.0, reserve: 30000.0, fold_above: 85000.0, fold_to: 65000.0, config, ..defaults };
-        Settings { chatgpt_host: None, providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None, transcription: Transcription::default() }
+        Settings { chatgpt_host: None, providers, presets: BTreeMap::from([("default".into(), preset)]), sandbox: Sandbox::default(), search: None, transcription: Transcription::default(), linked: vec![] }
     }
 
     /// The settings as the page sees them: the providers, never a key, only whether there is one; the
@@ -38,7 +40,24 @@ impl Settings {
     pub fn shown(&self) -> Value {
         let providers = self.providers.iter().map(|(name, p)| sparse(obj! {"name" => name.as_str(), "base" => p.base.as_str(), "key" => !p.key.is_empty(), "chatgpt" => p.chatgpt.as_ref().map(|a| a.shown()), "models" => p.models.clone(), "command" => p.command.clone()}));
         let transcription = obj! {"key" => !self.transcription.key.is_empty()};
-        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription, "sandbox" => serde_json::to_value(&self.sandbox).expect("settings are JSON"), "search" => self.search.clone()}
+        obj! {"providers" => providers.collect::<Vec<_>>(), "presets" => serde_json::to_value(&self.presets).expect("settings are JSON"), "transcription" => transcription, "sandbox" => serde_json::to_value(&self.sandbox).expect("settings are JSON"), "search" => self.search.clone(), "linked" => self.linked.clone()}
+    }
+
+    /// The harnesses the timer is linked to set to what `v` gives (`linked`): addresses starting http://
+    /// or https://, a host and maybe a port, each once, in their order (blank ones dropped).
+    pub fn linking(&mut self, v: &Value) -> Result<(), String> {
+        let mut kept: Vec<String> = vec![];
+        for given in v["linked"].as_array().ok_or("the linked harnesses, as a list")? {
+            let given = given.as_str().ok_or(format!("a linked harness that isn't an address: {given}"))?.trim().trim_end_matches('/');
+            if given.is_empty() || kept.iter().any(|k| k == given) { continue }
+            let host = given.strip_prefix("http://").or(given.strip_prefix("https://"));
+            if !host.is_some_and(|h| !h.is_empty() && !h.contains(['/', '?', '#', ' '])) {
+                return Err(format!("{given}: a harness is its address, as http://10.0.0.140:3001"));
+            }
+            kept.push(given.into());
+        }
+        self.linked = kept;
+        Ok(())
     }
 
     /// What web_search asks set to what `v` gives (`search`): a SearXNG server's address, a ChatGPT

@@ -62,6 +62,19 @@ input[type=checkbox] { width: auto; }
 #calendar .line div { position: absolute; top: 0; bottom: 0; background: var(--accent); }
 #calendar .line div.resting { background: var(--raw); opacity: .45; }
 #calendar span.resting { color: var(--muted); }
+#timer.warned { border-color: var(--warn); }
+#calendar td button { position: relative; }
+#calendar .harnesses { position: absolute; left: 3px; right: 3px; bottom: 3px; height: 3px; display: flex; border-radius: 2px; overflow: hidden; }
+#calendar .legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 0; font-size: 12px; }
+#calendar .legend i, #calendar i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: baseline; }
+#calendar small.warn { display: block; margin: 6px 0 0; }
+#calendar details.linked { margin: 12px 0 0; font-size: 12px; }
+#calendar details.linked summary { cursor: pointer; color: var(--muted); }
+#calendar details.linked small { display: block; color: var(--muted); margin: 4px 0; }
+#calendar .link { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
+#calendar .link button { width: auto; padding: 0 7px; margin-left: auto; }
+#calendar details.linked form { display: flex; gap: 6px; margin: 6px 0 0; }
+#calendar details.linked form button { width: auto; }
 #calendar .hours { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
 #calendar ul { margin: 8px 0 0; padding-left: 18px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .new { flex: 1; padding: 7px 10px; }
@@ -1860,31 +1873,46 @@ const dayStart = (ms) => { const d = new Date(ms); return new Date(d.getFullYear
 const nextDay = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(); };
 const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const weekStart = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 1) % 7).getTime(); };
-// the stretches, each cut at the local midnights it crosses, by day
+// the stretches, each cut at the local midnights it crosses, by day; each piece [from, to, whose]: 0
+// this harness's, then the linked ones' (activity.rs)
 function byDay(stretches) {
   const days = new Map();
-  for (const [start, end] of stretches) {
+  for (const [start, end, whose = 0] of stretches) {
     for (let from = start; from < end;) {
       const to = Math.min(end, nextDay(from));
       const key = dayKey(from);
-      days.set(key, [...(days.get(key) ?? []), [from, to]]);
+      days.set(key, [...(days.get(key) ?? []), [from, to, whose]]);
       from = to;
     }
   }
   return days;
 }
-const worked = (pieces) => (pieces ?? []).reduce((sum, [a, b]) => sum + b - a, 0);
+// a day's pieces as the user reads them: those that follow on without a break joined, whoever's each
+// was (work on two harnesses at once alternates between them every ping), each with the harnesses in it
+const runs = (pieces) => (pieces ?? []).reduce((joined, [a, b, w = 0]) => {
+  const last = joined.at(-1);
+  if (last && last[1] === a) { last[1] = b; if (!last[2].includes(w)) last[2].push(w); } else joined.push([a, b, [w]]);
+  return joined;
+}, []);
+const worked = (pieces, whose) => (pieces ?? []).filter((p) => whose == null || (p[2] ?? 0) === whose).reduce((sum, [a, b]) => sum + b - a, 0);
+// each harness's color, this one's first; and its name: this one's, or a linked one's address without http://
+const HARNESS_COLORS = ['var(--accent)', 'var(--tail)', '#8250df', '#b35900', '#b3006b'];
+const harnessColor = (whose) => HARNESS_COLORS[whose % HARNESS_COLORS.length];
+const harnessName = (whose, linked) => whose === 0 ? 'this harness' : (linked?.[whose - 1] ?? '?').replace(/^https?:\/\//, '');
+// what the timer can't count, or may count wrong: a linked harness that didn't answer, or whose clock is off
+const timerWarnings = (got) => [...(got?.missing ?? []).map((m) => `${m.address.replace(/^https?:\/\//, '')} didn't answer, so its time isn't included: ${m.why}`),
+  ...(got?.skewed ?? []).map((k) => `${k.address.replace(/^https?:\/\//, '')}'s clock is ${Math.round(Math.abs(k.ms) / 1000)} s ${k.ms > 0 ? 'ahead of' : 'behind'} this one's, so its times are off by that much`)];
 const hours = (ms) => { const m = Math.round(ms / 60000); return ms > 0 && m < 1 ? '<1m' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 // the stretches from `from` on, as the server has them, and its time now
-const timer = { week: null, other: null, now: 0 };
+const timer = { week: null, other: null, now: 0, warnings: [] };
 let timing = null;
 async function loadTimer() {
   if (timing) return timing;
   timing = (async () => {
     try {
       const from = weekStart(Date.now()), got = await api(`/api/activity?from=${from}`);
-      [timer.week, timer.other, timer.now] = [byDay(got.stretches), byDay(got.other), got.now];
+      [timer.week, timer.other, timer.now, timer.warnings] = [byDay(got.stretches), byDay(got.other), got.now, timerWarnings(got)];
       redraw();
     } catch { /* the line stays as it was */ }
     finally { timing = null; }
@@ -1895,8 +1923,9 @@ setInterval(() => document.visibilityState === 'visible' && loadTimer(), 60000);
 function Timer() {
   if (!timer.week) return null;
   const week = [...timer.week.values()].reduce((sum, pieces) => sum + worked(pieces), 0), today = worked(timer.week.get(dayKey(timer.now || Date.now())));
-  return html`<button id="timer" title="Time you've worked in the harness, from your keys, clicks and scrolling; click for each day's" onClick=${() => { page.calendar = { month: new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime(), day: dayKey(Date.now()) }; draw(); loadCalendar(); }}>
-    This week <b>${hours(week)}</b> · today <b>${hours(today)}</b></button>`;
+  const warned = timer.warnings.length > 0;
+  return html`<button id="timer" class=${warned ? 'warned' : ''} title=${warned ? timer.warnings.join('\n') : "Time you've worked in the harness, from your keys, clicks and scrolling; click for each day's"} onClick=${() => { page.calendar = { month: new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime(), day: dayKey(Date.now()) }; draw(); loadCalendar(); }}>
+    This week <b>${hours(week)}</b> · today <b>${hours(today)}</b>${warned ? ' ⚠' : ''}</button>`;
 }
 // the calendar: a month, a row a work week (Saturday to Friday) with its total, a day's timeline below
 async function loadCalendar() {
@@ -1905,7 +1934,7 @@ async function loadCalendar() {
   const weeks = calendarWeeks(c.month);
   try {
     const got = await api(`/api/activity?from=${weeks[0][0]}&to=${nextDay(weeks.at(-1)[6])}`);
-    if (page.calendar === c) { [c.days, c.other, c.error] = [byDay(got.stretches), byDay(got.other), '']; }
+    if (page.calendar === c) { [c.days, c.other, c.error, c.linked, c.warnings] = [byDay(got.stretches), byDay(got.other), '', got.harnesses ?? [], timerWarnings(got)]; }
   } catch (err) { c.error = err.message; }
   redraw();
 }
@@ -1917,6 +1946,30 @@ function calendarWeeks(month) {
     weeks.push(week);
   }
   return weeks;
+}
+// the harnesses the timer is linked to (activity.rs): their time shows with this one's
+function LinkedHarnesses() {
+  const c = page.calendar, linked = c.linked ?? [];
+  const save = async (list) => {
+    try {
+      await api('/api/activity/linked', { linked: list });
+      c.linkError = '';
+      await loadCalendar();
+      loadTimer();
+    } catch (err) { c.linkError = err.message; redraw(); }
+  };
+  const add = (e) => {
+    e.preventDefault();
+    const address = e.target.elements.address.value.trim();
+    if (address) save([...linked, /^https?:\/\//.test(address) ? address : 'http://' + address]);
+  };
+  return html`<details class="linked" open=${linked.length > 0}><summary>Linked harnesses: ${linked.length ? linked.length : 'none'}</summary>
+    <small>Your harnesses on other computers, by address: their time counts with this one's, at once on both counting once. Link each to the other to see it on both.</small>
+    ${linked.map((a, i) => html`<div class="link"><i class="dot" style=${{ background: harnessColor(i + 1) }} />${a}
+      <button type="button" title="Unlink" onClick=${() => save(linked.filter((x) => x !== a))}>×</button></div>`)}
+    <form onSubmit=${add}><input name="address" placeholder="http://10.0.0.140:3001" /><button>Link</button></form>
+    ${c.linkError && html`<small class="warn">${c.linkError}</small>`}
+  </details>`;
 }
 function Calendar() {
   const c = page.calendar, month = new Date(c.month), days = c.days ?? new Map();
@@ -1941,14 +1994,18 @@ function Calendar() {
           const classes = [OFF_DAYS.includes(d.getDay()) && 'off', d.getMonth() !== month.getMonth() && 'other', key === c.day && 'chosen'].filter(Boolean).join(' ');
           return html`<td class=${classes}><button type="button" style=${ms ? { background: `color-mix(in srgb, var(--accent) ${Math.round(8 + 42 * ms / most)}%, transparent)` } : {}}
             title=${d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} onClick=${() => { c.day = key; draw(); }}>
-            ${d.getDate()}<br />${ms ? hours(ms) : ''}</button></td>`;
+            ${d.getDate()}<br />${ms ? hours(ms) : ''}
+            ${ms > 0 && c.linked?.length > 0 && html`<span class="harnesses">${[0, ...c.linked.map((_, i) => i + 1)].map((w) => worked(days.get(key), w) > 0 && html`<span style=${{ flex: worked(days.get(key), w), background: harnessColor(w) }} />`)}</span>`}</button></td>`;
         })}
         <td class="week">${hours(week.reduce((sum, day) => sum + worked(days.get(dayKey(day))), 0))}</td></tr>`)}</tbody></table>
     ${c.day && html`<div class="day"><b>${new Date(start).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</b> · ${hours(worked(chosen))}
       ${resting?.length > 0 && html`<span class="resting" title="Time in sessions set as not coding, which the timer doesn't count"> + ${hours(worked(resting))} not coding</span>`}
-      <div class="line">${(resting ?? []).map(([a, b]) => html`<div class="resting" style=${{ left: `${100 * (a - start) / length}%`, width: `max(1px, ${100 * (b - a) / length}%)` }} title=${`${clock(a)}–${clock(b)}, not coding`} />`)}${(chosen ?? []).map(([a, b]) => html`<div style=${{ left: `${100 * (a - start) / length}%`, width: `max(1px, ${100 * (b - a) / length}%)` }} title=${`${clock(a)}–${clock(b)}`} />`)}</div>
+      <div class="line">${(resting ?? []).map(([a, b, w]) => html`<div class="resting" style=${{ left: `${100 * (a - start) / length}%`, width: `max(1px, ${100 * (b - a) / length}%)` }} title=${`${clock(a)}–${clock(b)}, not coding, on ${harnessName(w ?? 0, c.linked)}`} />`)}${(chosen ?? []).map(([a, b, w]) => html`<div style=${{ left: `${100 * (a - start) / length}%`, width: `max(1px, ${100 * (b - a) / length}%)`, background: harnessColor(w ?? 0) }} title=${`${clock(a)}–${clock(b)} on ${harnessName(w ?? 0, c.linked)}`} />`)}</div>
       <div class="hours"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
-      ${chosen?.length ? html`<ul>${chosen.map(([a, b]) => html`<li>${clock(a)}–${clock(b)} · ${hours(b - a)}</li>`)}</ul>` : html`<small>No work this day.</small>`}</div>`}
+      ${c.linked?.length > 0 && html`<div class="legend">${[0, ...c.linked.map((_, i) => i + 1)].map((w) => html`<span><i style=${{ background: harnessColor(w) }} />${harnessName(w, c.linked)} ${hours(worked(chosen, w))}</span>`)}</div>`}
+      ${chosen?.length ? html`<ul>${runs(chosen).map(([a, b, ws]) => html`<li>${clock(a)}–${clock(b)} · ${hours(b - a)}${c.linked?.length > 0 ? ws.map((w) => html` · <i class="dot" style=${{ background: harnessColor(w) }} />${harnessName(w, c.linked)}`) : ''}</li>`)}</ul>` : html`<small>No work this day.</small>`}</div>`}
+    ${(c.warnings ?? []).map((w) => html`<small class="warn">${w}</small>`)}
+    <${LinkedHarnesses} />
     <div class="buttons"><button type="button" onClick=${(e) => e.target.closest('dialog').close()}>Close</button></div>
   </dialog>`;
 }

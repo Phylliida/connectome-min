@@ -9,11 +9,12 @@ const vm = require('node:vm');
 
 const ui = fs.readFileSync(path.join(__dirname, '../app/src/ui.html'), 'utf8');
 const code = ui.slice(ui.indexOf('// the timer (activity.rs)'), ui.indexOf("// the timer's end"));
-const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks, hours})', {
+const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks, hours, runs})', {
   window: { addEventListener() {} }, document: {}, setInterval() {}, fetch() {}, api() {}, html() {}, redraw() {}, draw() {}, page: {},
 });
 const local = (text) => new Date(text).getTime();   // a local time, as 2026-03-08T01:30
 const H = 36e5, M = 6e4;
+const plain = (v) => JSON.parse(JSON.stringify(v));   // a value made in the page's context, as this one's, to compare deeply
 
 test('a stretch is split at each local midnight it crosses, and the days add up to it', () => {
   const days = timer.byDay([[local('2026-12-12T23:58'), local('2026-12-13T00:03')]]);
@@ -57,4 +58,15 @@ test('a work week starts on Saturday, and the calendar shows whole weeks', () =>
 
 test('time reads in hours and minutes, and a little under a minute shows', () => {
   assert.deepEqual([0, 20e3, 30e3, 60e3, 59 * M, 60 * M, 61 * M, 25 * H].map(timer.hours), ['0m', '<1m', '1m', '1m', '59m', '1h 00m', '1h 01m', '25h 00m']);
+});
+
+test('linked harnesses: each piece keeps whose it is, a day reads as runs, and each harness has its share', () => {
+  const [a, b] = [local('2026-12-13T09:00'), local('2026-12-13T09:20')];
+  const day = timer.byDay([[a, b, 0], [b, b + 15e3, 1], [b + 15e3, b + 30e3, 0], [b + 30e3, b + 10 * M, 1], [b + 20 * M, b + 22 * M, 1]]).get('2026-12-13');
+  assert.equal(timer.worked(day), 20 * M + 10 * M + 2 * M);
+  assert.equal(timer.worked(day, 0) + timer.worked(day, 1), timer.worked(day));
+  assert.equal(timer.worked(day, 0), 20 * M + 15e3);
+  assert.deepEqual(plain(timer.runs(day)), [[a, b + 10 * M, [0, 1]], [b + 20 * M, b + 22 * M, [1]]]);
+  // a stretch from before linking (no harness) is this harness's
+  assert.deepEqual(plain(timer.byDay([[a, b]]).get('2026-12-13')), [[a, b, 0]]);
 });
