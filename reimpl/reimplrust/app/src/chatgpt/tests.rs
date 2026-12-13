@@ -34,8 +34,11 @@ struct Mock {
 }
 impl Mock {
     fn reply(&self, url: &str, status: u16, body: &str) {
+        self.reply_with_headers(url, status, "", body);
+    }
+    fn reply_with_headers(&self, url: &str, status: u16, headers: &str, body: &str) {
         let raw = format!(
-            "HTTP/1.1 {status} Mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 {status} Mock\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         self.responses.lock().unwrap().push_back((url.to_owned(), raw));
@@ -151,6 +154,7 @@ fn sign_in_and_turn_use_the_registered_plan() {
     let name = "ChatGPT (tester@example.test)";
     let all = app.settings().unwrap();
     let account = &all.providers[name];
+    let session_id = account.chatgpt.as_ref().unwrap().session_id("chat");
     assert_eq!(account.models, vec!["model-a"]);
     assert_eq!(account.chatgpt.as_ref().unwrap().shown()["efforts"]["model-a"], json!(["low", "high"]));
     let public = all.shown().to_string();
@@ -188,8 +192,8 @@ fn sign_in_and_turn_use_the_registered_plan() {
         json!({"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","namespace":"connectome","name":"ask_user","call_id":"never_execute","arguments":"{}"}}),
         json!({"type":"response.output_text.delta","output_index":3,"delta":"abandoned draft"}),
     ].map(|e| format!("data: {e}\n\n")).concat();
-    mock.reply(&format!("{API}/responses"), 200, &dropped);
-    mock.reply(&format!("{API}/responses"), 200, &format!("data: {call}\n\n"));
+    mock.reply_with_headers(&format!("{API}/responses"), 200, "X-Codex-Turn-State: first\r\n", &dropped);
+    mock.reply_with_headers(&format!("{API}/responses"), 200, "X-Codex-Turn-State: later\r\n", &format!("data: {call}\n\n"));
     for _ in 0..24 {
         mock.reply(&format!("{API}/responses"), 200, stream);
     }
@@ -236,8 +240,15 @@ fn sign_in_and_turn_use_the_registered_plan() {
             assert!(next.contains("call_123"));
         }
         assert!(!requests[first_request..].is_empty());
-        for wire in &requests[first_request..] {
+        for (step, wire) in requests[first_request..].iter().enumerate() {
             let body = String::from_utf8_lossy(wire);
+            let headers = body.split_once("\r\n\r\n").unwrap().0;
+            let header = |name: &str| headers.lines().filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim());
+            assert_eq!(header("session-id"), Some(session_id.as_str()));
+            assert!(body.contains(&format!("\"prompt_cache_key\":\"{session_id}\"")));
+            let follow_up = turn == 0 && step > 0 && !body.contains("\"tool_choice\":\"none\"");
+            assert_eq!(header("x-codex-turn-state"), follow_up.then_some("first"));
             if turn == 2 {
                 assert!(!body.contains("\"reasoning\":"));
             } else {
@@ -292,6 +303,7 @@ fn sign_in_and_turn_use_the_registered_plan() {
     }
     let request = mock.requests.lock().unwrap().last().unwrap().clone();
     let input = String::from_utf8_lossy(&request);
+    assert!(!input.contains(&session_id));
     assert!(input.find("Original question").unwrap() < input.find("Original reply").unwrap());
     assert!(input.find("Original reply").unwrap() < input.find("My follow-up").unwrap());
     // A page that missed the live error can read it after Done or a server restart.

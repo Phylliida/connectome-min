@@ -12,7 +12,7 @@ use std::{cell::Cell, io::{self, BufRead, BufReader, BufWriter, Write}, iter::Su
 use ureq::tls::{PemItem, TlsConfig};
 
 pub struct Llm {
-    pub chatgpt: Option<crate::chatgpt::Plan>,
+    pub chatgpt: Option<(crate::chatgpt::Plan, String)>,
     pub base: String, // e.g. https://api.anthropic.com
     pub key: String,
     pub agent: ureq::Agent,
@@ -98,15 +98,20 @@ impl Llm {
     /// answers false, the reply stops there: its stop reason "stopped", its calls left out. A failure
     /// that may pass is tried again (retried) while none of the reply's text or reasoning has come;
     /// what the attempt handed `piece` is then void, which `retrying` hears first. Once some has, if
-    /// the caller `keep`s it, a failure ends the reply there instead, its stop reason "cut", why in
+    /// the caller supplied a chat turn, a failure ends the reply there instead, its stop reason "cut", why in
     /// `cut`, its calls left out: a turn's reply keeps what came (a local model may have reasoned for
     /// an hour), where a memory's, which must come whole, is tried again from the start. Only a reply
     /// that comes, whole or cut, counts toward what was spent.
     #[allow(clippy::too_many_arguments)]
-    pub fn messages(&self, mut head: Value, turns: &[Turn], reader: &mut Reader, keep: bool, mut piece: impl FnMut(Piece) -> bool, stopped: &dyn Fn() -> bool, retrying: impl FnMut(usize, &str)) -> Result<Value, String> {
+    pub fn messages(&self, mut head: Value, turns: &[Turn], reader: &mut Reader, turn: Option<&mut crate::responses::TurnState>, mut piece: impl FnMut(Piece) -> bool, stopped: &dyn Fn() -> bool, retrying: impl FnMut(usize, &str)) -> Result<Value, String> {
         head["stream"] = true.into();
-        if let Some(plan) = &self.chatgpt {
-            return crate::responses::messages(self, plan, &head, turns, reader, keep, &mut piece, stopped, retrying);
+        let keep = turn.is_some();
+        if let Some((plan, session_id)) = &self.chatgpt {
+            // Each memory request is a separate turn, even between two tool calls.
+            let mut memory = crate::responses::TurnState::default();
+            let routing = turn.unwrap_or(&mut memory);
+            routing.bind(session_id, head["model"].as_str().unwrap_or_default());
+            return crate::responses::messages(self, plan, &head, turns, reader, keep, routing, &mut piece, stopped, retrying);
         }
         retried(&RETRIES, || self.attempt(&head, turns, reader, keep, &mut piece), stopped, retrying, std::thread::sleep)
     }

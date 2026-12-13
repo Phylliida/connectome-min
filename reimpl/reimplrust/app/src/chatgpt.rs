@@ -54,6 +54,13 @@ struct Grant {
 }
 
 impl Account {
+    /// A routing ID stable across restarts, distinct for each registration and fork.
+    /// Keep names, account identifiers and credentials out of the header.
+    pub fn session_id(&self, name: &str) -> String {
+        let key = json!(["connectome", self.client_id, self.subject, name]).to_string();
+        B64.encode(digest::digest(&digest::SHA256, key.as_bytes()))
+    }
+
     pub fn shown(&self) -> Value {
         json!({"email": self.email, "signed_in": self.grant.is_some(), "connected": self.grant.as_ref().is_some_and(Grant::enabled), "labels": self.labels, "efforts": self.efforts})
     }

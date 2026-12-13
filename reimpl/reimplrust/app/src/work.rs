@@ -86,7 +86,8 @@ impl Setup {
     pub fn new(app: &App, name: &str) -> Result<Setup, String> {
         let (all, settings) = (app.settings()?, app.profile(name)?);
         let p = all.providers.get(&settings.provider).ok_or_else(|| format!("no provider {} in settings.json", settings.provider))?;
-        let llm = Llm { chatgpt: p.chatgpt.as_ref().map(|_| crate::chatgpt::Plan::new(app, &settings.provider)), base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
+        let chatgpt = p.chatgpt.as_ref().map(|a| (crate::chatgpt::Plan::new(app, &settings.provider), a.session_id(name)));
+        let llm = Llm { chatgpt, base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
         let boards = boards::of(app, &settings);
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
@@ -142,7 +143,7 @@ impl Host for Summarizer<'_, '_> {
             progress.borrow_mut().piece(&piece);
             !worker.stopped()
         };
-        let reply = self.setup.llm.messages(head, &request.messages, reader, false, piece, &|| worker.stopped(), |_, _| progress.borrow_mut().again());
+        let reply = self.setup.llm.messages(head, &request.messages, reader, None, piece, &|| worker.stopped(), |_, _| progress.borrow_mut().again());
         self.ended = reply.as_ref().ok().map(|r| (r["stopReason"].as_str().unwrap_or("nothing").to_string(), request.max_tokens));
         if worker.stopped() { Err(INTERRUPTED.into()) } else { reply }
     }
@@ -479,10 +480,11 @@ impl Worker<'_> {
         }
         self.deliver()?;
         self.logged();
+        let mut routing = crate::responses::TurnState::default();
         let mut loops = 0; // replies in a row whose reasoning looped
         loop {
             if self.stopped() { return Err(STOPPED.into()) }
-            let stepped = self.step()?;
+            let stepped = self.step(&mut routing)?;
             loops = if stepped == Stepped::Looped { loops + 1 } else { 0 };
             if loops == LOOPS { return Err(LOOPED.into()) }
             if stepped == Stepped::Called { self.take_queued()? }
@@ -578,7 +580,7 @@ impl Worker<'_> {
     /// One step: the context compiles and streams into a request, the reply streams to the pages and
     /// joins the log, and the tools it calls run, their results joining the log; then memories form.
     /// How it ended.
-    fn step(&self) -> Result<Stepped, String> {
+    fn step(&self, routing: &mut crate::responses::TurnState) -> Result<Stepped, String> {
         let (s, setup) = (&self.s, Setup::new(self.app, self.name)?);
         let (cfg, reserve) = (&setup.settings.config, setup.settings.reserve);
         if s.count("prompt") == 0 { // its first request's, which every request after carries (context.rs)
@@ -615,7 +617,7 @@ impl Worker<'_> {
             let kept = last.turns.iter().zip(&turns).take_while(|(a, b)| a.content == b.content).count(); // the same blocks are the same message, its marks aside
             splice(&setup, s, &head, &turns, kept, Copying::Fold(last), &mut Reader::new(s, false))
         });
-        let reply = setup.llm.messages(head.clone(), &turns, &mut Reader::new(s, false), true, piece, &|| self.stopped(), retrying);
+        let reply = setup.llm.messages(head.clone(), &turns, &mut Reader::new(s, false), Some(routing), piece, &|| self.stopped(), retrying);
         let reply = reply.map_err(|why| if self.stopped() { STOPPED.into() } else { why })?;
         *self.sent.borrow_mut() = Some(Sent { head, turns });
         self.spend(&setup, For::Reply, spliced.into_iter().collect());

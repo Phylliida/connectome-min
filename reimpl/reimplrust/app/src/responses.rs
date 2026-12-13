@@ -13,6 +13,25 @@ use std::{
 };
 
 const NAMESPACE: &str = "connectome";
+const TURN_STATE: &str = "x-codex-turn-state";
+
+/// The optional routing token belongs to one chat turn, including its stream
+/// retries and tool follow-ups. Never persist it with the conversation.
+#[derive(Default)]
+pub struct TurnState {
+    session_id: String,
+    model: String,
+    token: Option<ureq::http::HeaderValue>,
+}
+
+impl TurnState {
+    pub fn bind(&mut self, session_id: &str, model: &str) {
+        // Settings are reloaded between steps and may select another account or model.
+        if self.session_id != session_id || self.model != model {
+            *self = Self { session_id: session_id.into(), model: model.into(), token: None };
+        }
+    }
+}
 
 fn head(fields: &Value) -> Value {
     let mut out = json!({"model":fields["model"],"stream":true,"store":false,"include":["reasoning.encrypted_content"]});
@@ -87,8 +106,11 @@ fn write_body(
     reader: &mut Reader,
     provider: &str,
     prefix: &[Value],
+    cache_key: &str,
 ) -> io::Result<()> {
-    let header = head(fields).to_string();
+    let mut header = head(fields);
+    header["prompt_cache_key"] = cache_key.into(); // as Codex and Hermes send it, the session's routing ID
+    let header = header.to_string();
     write!(out, "{},\"input\":[", &header[..header.len() - 1])?;
     let mut first = true;
     let mut send = |b, role: &str| -> io::Result<()> {
@@ -151,6 +173,7 @@ pub fn messages(
     turns: &[Turn],
     reader: &mut Reader,
     keep: bool,
+    routing: &mut TurnState,
     show: &mut impl FnMut(Piece) -> bool,
     stopped: &dyn Fn() -> bool,
     retrying: impl FnMut(usize, &str),
@@ -169,7 +192,7 @@ pub fn messages(
         &RETRIES,
         || {
             let mut stream = Stream::default();
-            let result = request(llm, plan, fields, turns, reader, &prefix).and_then(|body| {
+            let result = request(llm, plan, fields, turns, reader, &prefix, routing).and_then(|body| {
                 read_stream(
                     BufReader::new(body.into_reader()),
                     &mut stream,
@@ -219,22 +242,27 @@ fn request(
     turns: &[Turn],
     reader: &mut Reader,
     prefix: &[Value],
+    routing: &mut TurnState,
 ) -> Result<ureq::Body, Failed> {
     let mut token = plan.access(&llm.agent, None).map_err(|e| failed(e, false))?;
     for attempt in 0..2 {
-        let req = llm
+        let mut req = llm
             .agent
             .post(format!("{API}/responses"))
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
-            .config()
+            .header("session-id", &routing.session_id);
+        if let Some(state) = &routing.token {
+            req = req.header(TURN_STATE, state.clone());
+        }
+        let req = req.config()
             .max_redirects(0)
             .build();
         let (body, out) = io::pipe().map_err(|e| failed(e.to_string(), false))?;
         let response = std::thread::scope(|s| {
             let wire = s.spawn(move || req.send(ureq::SendBody::from_owned_reader(body)));
-            let written = write_body(BufWriter::new(out), fields, turns, reader, plan.provider(), prefix);
+            let written = write_body(BufWriter::new(out), fields, turns, reader, plan.provider(), prefix, &routing.session_id);
             let response = wire.join().expect("Responses sender").map_err(|e| failed(e.to_string(), true))?;
             if response.status().is_success() {
                 written.map_err(|e| failed(e.to_string(), false))?;
@@ -248,6 +276,10 @@ fn request(
         }
         if code != 200 {
             return Err(http_error(code, response.into_body()));
+        }
+        // Save the first token before reading the stream, which may be interrupted.
+        if routing.token.is_none() {
+            routing.token = response.headers().get(TURN_STATE).filter(|v| !v.is_empty()).cloned();
         }
         return Ok(response.into_body());
     }
@@ -524,6 +556,18 @@ fn read_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn routing_is_reset_if_the_session_or_model_changes() {
+        let mut turn = TurnState::default();
+        turn.bind("a", "model");
+        turn.token = Some("first".parse().unwrap());
+        turn.bind("a", "other");
+        assert!(turn.token.is_none());
+        turn.token = Some("second".parse().unwrap());
+        turn.bind("b", "other");
+        assert!(turn.token.is_none());
+    }
+
     fn stream(events: &[Value]) -> String {
         events.iter().map(|v| format!("data: {v}\r\n\r\n")).collect()
     }
