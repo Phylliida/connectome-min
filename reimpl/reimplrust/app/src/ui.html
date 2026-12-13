@@ -56,7 +56,8 @@ dialog .buttons small { margin-right: auto; }
 /* the settings: a card per provider, its models as chips */
 #settings { width: min(600px, 94vw); }
 #settings > small { display: block; margin: -2px 0 12px; color: var(--muted); font-size: 12px; }
-#settings .tabs { display: flex; gap: 14px; margin: 0 0 12px; }
+#settings:has(.usage-table) { width: min(690px, 94vw); }
+#settings .tabs { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 12px; }
 #settings .tabs button { border: 0; border-radius: 0; background: none; padding: 0 0 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 #settings .tabs button.on { color: var(--ink); box-shadow: inset 0 -2px var(--accent); }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
@@ -268,6 +269,16 @@ form textarea { resize: vertical; min-height: 42px; }
 .stat { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
 .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 4px 0 12px; }
 .bar div { height: 100%; background: var(--accent); }
+.plan-usage { margin-bottom: 16px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.plan-usage a { color: var(--accent); }
+.plan-usage small { display: block; color: var(--muted); font-size: 12px; margin: 3px 0; }
+.plan-usage [role=alert] { color: var(--warn); }
+.plan-usage button, .plan-usage select { width: auto; font-size: 12px; padding: 3px 5px; border: 1px solid var(--line); background: var(--panel); border-radius: 5px; }
+.usage-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; margin: 5px 0; }
+.usage-table { overflow-x: auto; margin: 10px 0; }
+.usage-table table { width: 100%; border-collapse: collapse; text-align: right; }
+.usage-table th, .usage-table td { padding: 5px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.usage-table th:first-child, .usage-table td:first-child { text-align: left; min-width: 110px; white-space: normal; }
 .chip { font-size: 12px; padding: 0 6px; margin-left: 4px; color: var(--muted); }
 .chip.on { border-color: var(--tail); color: var(--tail); }
 .pyramid { display: flex; flex-direction: column; gap: 3px; margin: 8px 0 12px; }
@@ -477,6 +488,7 @@ const App = () => {
       <${BoardMemberships} />
       <${ScheduleEditor} key=${'schedule-' + current()} />
       <${SessionForm} key=${current()} />
+      <${UsagePanel} />
       <h2>Context</h2>
       <${Stats} />
       <h2>Memory pyramid</h2>
@@ -1152,15 +1164,15 @@ function creating() {
 // whether sessions can chat on a provider: it has a key, or it's Claude Code (a command), which logs in itself
 const ready = (p) => p.key || p.command || p.chatgpt?.connected;
 
-// the settings, in a dialog in the middle of the page (page.settings), on five tabs: the providers, a
+// the settings, in a dialog in the middle of the page (page.settings), on six tabs: the providers, a
 // card per provider sessions choose from, then one that adds a provider; the presets (Presets); the
-// transcription (Transcription); the sandbox (SandboxFolders); and web search (Search)
+// transcription (Transcription); the sandbox (SandboxFolders); web search (Search) and ChatGPT usage (UsagePanel)
 function Settings() {
   const open = page.settings, keyless = !page.providers.some(ready);
-  const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; draw(); }}>${title}</button>`;
+  const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; if (name === 'usage') loadUsage(); draw(); }}>${title}</button>`;
   return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
-    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}${tab('search', 'Search')}</div>
-    ${open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : open.tab === 'search' ? html`<${Search} />` : html`
+    <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}${tab('search', 'Search')}${tab('usage', 'Usage')}</div>
+    ${open.tab === 'usage' ? html`<${UsagePanel} dashboard />` : open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : open.tab === 'search' ? html`<${Search} />` : html`
       ${keyless && html`<small>Connect a ChatGPT account or add an API provider.</small>`}
       ${page.providers.map((p) => p.chatgpt ? html`<${ChatGPT} key=${p.name} p=${p} />` : html`<${Provider} key=${p.name} p=${p} />`)}
       <${ChatGPT} />
@@ -1790,6 +1802,95 @@ setInterval(() => document.visibilityState === 'visible' && listSessions().catch
 // what requests cost, in dollars, if their provider said
 const dollars = (used) => !used ? 'none yet' : used.cost == null ? 'not reported' : '$' + used.cost.toFixed(used.cost < 1 ? 4 : 2);
 
+// Local ChatGPT credit estimates by calling session and connection.
+const planUsage = { data: null, range: 'week', pending: false };
+const activePlan = () => page.providers.find(p => p.name === state?.settings?.provider && p.chatgpt);
+const showingUsage = () => page.settings?.tab === 'usage' || activePlan() || state?.spent?.search;
+
+async function loadUsage() {
+  const u = planUsage;
+  if (u.pending) { u.again = true; return; }
+  u.pending = true;
+  try {
+    u.data = await api('/api/chatgpt/usage');
+    u.error = '';
+  } catch (err) { u.error = err.message; }
+  u.pending = false;
+  if (u.again) { u.again = false; loadUsage(); }
+  redraw();
+}
+function queueUsage() {
+  if (!showingUsage() || planUsage.timer) return;
+  planUsage.timer = setTimeout(() => { planUsage.timer = null; loadUsage(); }, 250);
+}
+const creditSum = t => t.replies + t.memories + t.search;
+const creditText = n => n > 0 && n < .01 ? '<0.01' : n.toLocaleString('en', {maximumFractionDigits: 2});
+const usagePercent = (n, total) => total ? (100 * n / total).toFixed(1) + '%' : '—';
+const priced = t => t.requests > t.unpriced;
+function usageRows(data, id, range) {
+  const rows = data.sessions.filter(s => s.account === id && s[range].requests)
+    .map(s => ({name: s.name, ...s[range]})).sort((a, b) => creditSum(b) - creditSum(a));
+  const total = {requests: 0, input: 0, cached: 0, output: 0, replies: 0, memories: 0, search: 0, unpriced: 0};
+  for (const r of rows) for (const key of Object.keys(total)) total[key] += r[key];
+  return {rows, total};
+}
+function UsageRange() {
+  return html`<select aria-label="Usage period" value=${planUsage.range}
+    onChange=${e => { planUsage.range = e.target.value; draw(); }}>
+    <option value="week">Last 7 days</option><option value="all">All tracked</option>
+  </select>`;
+}
+function UsagePanel({dashboard = false}) {
+  const u = planUsage, data = u.data, plan = activePlan();
+  if (!dashboard && !plan && !state?.spent?.search) return null;
+  const groups = new Map(Object.entries(data?.accounts ?? {}));
+  const used = new Set();
+  for (const row of data?.sessions ?? []) {
+    if (row.name === current()) used.add(row.account);
+    if (!groups.has(row.account)) groups.set(row.account, {provider: 'Former connection'});
+  }
+  const visible = [...groups].filter(([id, a]) => dashboard || a.provider === plan?.name || used.has(id));
+  return html`<div class="plan-usage">
+    <div class="usage-line"><b>ChatGPT usage</b><${UsageRange} />
+      ${dashboard ? html`<button type="button" disabled=${u.pending} onClick=${loadUsage}>Refresh</button>` :
+        html`<button type="button" onClick=${() => opening('usage')}>All sessions</button>`}</div>
+    ${u.error && html`<small role="alert">Usage unavailable · ${u.error}</small>`}
+    ${!data && !u.error && html`<small>Loading…</small>`}
+    ${data && !visible.length && html`<small>No ChatGPT connections to show.</small>`}
+    ${visible.map(([id, account]) => {
+      const {rows, total} = usageRows(data, id, u.range);
+      const t = dashboard ? total : rows.find(r => r.name === current());
+      const display = (r, value) => priced(r) ? creditText(value) : '—';
+      return html`<div key=${id}>
+        ${(dashboard || visible.length > 1 || !plan) && html`<h3>${account.provider}</h3>`}
+        ${t?.requests ? html`<div class="usage-line">
+          <span>${dashboard ? 'All sessions' : 'This session'}</span>
+          <strong>${display(t, creditSum(t))} estimated credits</strong></div>
+          <small>Replies ${display(t, t.replies)} · Memory ${display(t, t.memories)} · Search ${display(t, t.search)}
+            ${!dashboard && priced(t) && html` · ${usagePercent(creditSum(t), creditSum(total))} of tracked credits`}</small>
+          <small title=${t.input.toLocaleString() + ' input tokens, ' + t.cached.toLocaleString() + ' cached, ' + t.output.toLocaleString() + ' output tokens'}>
+            ${tokens(t.input)} in · ${usagePercent(t.cached, t.input)} cached · ${tokens(t.output)} out</small>` :
+          html`<small>No requests tracked for this period.</small>`}
+        ${dashboard && rows.length > 0 && html`<div class="usage-table"><table>
+          <thead><tr><th>Session</th><th>Credits</th><th>Share</th><th>Replies</th><th>Memory</th><th>Search</th><th>Cached</th></tr></thead>
+          <tbody>${rows.map(r => html`<tr key=${r.name}>
+            <td><a href="#${r.name}" onClick=${e => e.target.closest('dialog').close()}>${r.name}</a>
+              <small>${tokens(r.input)} in · ${tokens(r.output)} out</small></td>
+            <td>${display(r, creditSum(r))}</td><td>${priced(r) ? usagePercent(creditSum(r), creditSum(total)) : '—'}</td>
+            <td>${display(r, r.replies)}</td><td>${display(r, r.memories)}</td><td>${display(r, r.search)}</td><td>${usagePercent(r.cached, r.input)}</td>
+          </tr>`)}</tbody></table></div>`}
+        ${total.unpriced > 0 && html`<small role="alert">Unpriced requests for this connection (${total.unpriced}) count toward tokens only.</small>`}
+      </div>`;
+    })}
+    ${data?.skipped > 0 && html`<small role="alert">Skipped unreadable usage records (${data.skipped}).</small>`}
+    ${dashboard && html`<small>Estimates use personal Standard rates. Tracking excludes older logs without model and time data.
+      Share compares estimated credits on this connection across the harness.
+      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Check plan usage ↗</a></small>`}
+  </div>`;
+}
+
+setInterval(() => document.visibilityState === 'visible' && showingUsage() && loadUsage(), 60000);
+
 // the session's numbers, and its tools, a click on one toggling whether the session always allows it
 function Stats() {
   if (!state) return html`<div id="stats"></div>`;
@@ -1978,6 +2079,7 @@ async function member(name, change) {
 
 async function loadSettings() {
   ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/settings'));
+  queueUsage();
   redraw();
 }
 
@@ -2513,6 +2615,7 @@ async function follow(name, signal) {
     state: (s) => {
       page.reconnecting = null;
       [state, page.broken] = [s, null];
+      queueUsage();
       if (caught) {
         const next = caught[0]?.id ?? 0, kept = page.messages.filter((m) => m.id < next);
         [page.scroll, page.messages, caught] = [!page.messages.length, kept.at(-1)?.id === next - 1 ? [...kept, ...caught] : caught, null];
@@ -2526,7 +2629,7 @@ async function follow(name, signal) {
       page.live = null;
       listSessions();
     },
-    spent: (spent) => { state.spent = spent; },
+    spent: (spent) => { state.spent = spent; queueUsage(); },
     queue: (queued) => {
       if (state) state.queued = queued;
       if (!queued.some((q) => q.id === page.editing)) page.editing = null;   // it went to the model while being edited

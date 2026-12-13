@@ -92,7 +92,7 @@ impl Setup {
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
         let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
-        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + jobs::native(app, name, &settings) + ask::tool();
+        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, name, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + jobs::native(app, name, &settings) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
         let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);
         let gone = context::gone(&prompt, &tools);
@@ -780,10 +780,11 @@ impl Worker<'_> {
     /// splices before them came to, join the session's costs log; the pages hear the totals, and a
     /// reply's prompt.
     fn spend(&self, setup: &Setup, what: For, spliced: Vec<Value>) {
-        let used = setup.llm.spent.take();
-        if let Some(spent) = costs::spend(&self.s, what, used, None, None, spliced) {
+        let meter = setup.llm.spent.take();
+        let input = meter.used.input;
+        if let Some(spent) = costs::spend(&self.s, what, meter, None, None, spliced) {
             self.event(Event::Spent(spent));
-            if what == For::Reply { self.event(Event::Prompt(used.input)) }
+            if what == For::Reply { self.event(Event::Prompt(input)) }
         }
     }
 }

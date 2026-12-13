@@ -31,6 +31,7 @@ mod claude_memory;
 mod companion;
 mod context;
 mod costs;
+mod plan_usage;
 mod gateway;
 mod hub;
 mod jobs;

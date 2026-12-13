@@ -17,7 +17,7 @@ const SERVER: &str = "connectome";
 
 /// The session's tools served to its Claude Code.
 fn tools(app: &App, name: &str) -> Toolbox {
-    let web = app.settings().map_or_else(|why| search::unavailable(&why), |all| search::toolbox(app, &all));
+    let web = app.settings().map_or_else(|why| search::unavailable(&why), |all| search::toolbox(app, name, &all));
     channels::tools(app, name) + jobs::tools(app, name) + web
 }
 

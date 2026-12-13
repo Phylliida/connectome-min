@@ -264,6 +264,19 @@ fn sign_in_and_turn_use_the_registered_plan() {
     assert_eq!(log["participant"], "assistant");
     assert_eq!(log["content"][0]["text"], "Hi");
     assert!(session.count("layer1") > 0, "expected a model-written memory");
+    let report = crate::plan_usage::report(app).unwrap();
+    let row = &report["sessions"][0];
+    assert_eq!(row["name"], "chat");
+    let id = row["account"].as_str().unwrap();
+    assert_eq!(report["accounts"][id]["provider"], name);
+    assert_eq!(row["all"], row["week"]);
+    assert!(row["all"]["requests"].as_u64().unwrap() > 3);
+    assert_eq!(row["all"]["unpriced"], row["all"]["requests"]);
+    let total = session.last("costs").unwrap()["total"].clone();
+    assert_eq!(row["all"]["input"], total["reply"]["input"].as_f64().unwrap() + total["memories"]["input"].as_f64().unwrap());
+    for secret in ["first-access", "first-refresh", "test-client", token["jwt"].as_str().unwrap()] {
+        assert!(!report.to_string().contains(secret));
+    }
     let records = mock.requests.lock().unwrap();
     let bodies: Vec<_> = records[4..].iter().map(|r| String::from_utf8_lossy(r)).collect();
     assert!(
@@ -274,6 +287,68 @@ fn sign_in_and_turn_use_the_registered_plan() {
     assert!(bodies.iter().any(|s| s.contains("\"tool_choice\":\"none\"")));
     assert!(bodies.iter().any(|s| s.contains("\"function_call_output\"") && s.contains("call_123")));
     drop(records);
+    // Hosted search streams the report separately and can return an empty final output.
+    // Its tokens belong to the search model even when a different provider runs the session.
+    let mut searches = all.clone();
+    searches.search = Some(name.into());
+    searches.providers.get_mut(name).unwrap().models.push("gpt-6-luna".into());
+    settings::write(&path, &searches).unwrap();
+    let item = json!({"type":"response.output_item.done","item":{"type":"message","content":[{"text":"Result"}]}});
+    let done = json!({"type":"response.completed","response":{"output":[],"usage":{
+        "input_tokens":1000000,"input_tokens_details":{"cached_tokens":900000},"output_tokens":10000}}});
+    let events = format!("data: {item}\n\ndata: {done}\n\n");
+    let prompt = crate::costs::prompted(&session);
+    let before = session.count("costs");
+    let web = crate::tools::search::toolbox(app, "chat", &searches);
+    let call = json!({"id":"call","name":"web_search","input":{"query":"private test query"}});
+    mock.reply(&format!("{API}/responses"), 200, &events);
+    let result = web.call(&call, &|| false);
+    assert_eq!(result["content"], "Result");
+    assert_eq!(session.count("costs"), before + 1);
+    assert_eq!(crate::costs::prompted(&session), prompt);
+    let cost = session.last("costs").unwrap();
+    assert_eq!(cost["for"], "search");
+    assert_eq!(cost["total"]["reply"], total["reply"]);
+    assert_eq!(cost["chatgpt"][0]["model"], "gpt-6-luna");
+    assert_eq!(cost["chatgpt"][0]["account"], id);
+    for private in ["private test query", "first-access", "tester@example.test"] {
+        assert!(!cost.to_string().contains(private));
+    }
+    let tracked = crate::plan_usage::report(app).unwrap();
+    assert_eq!(tracked["sessions"][0]["week"]["search"], 0.6);
+    assert_eq!(tracked["sessions"][0]["week"]["cached"], 900000.);
+    mock.reply(&format!("{API}/responses"), 200, "data: {\"type\":\"response.completed\"}\n\n");
+    assert_eq!(web.call(&call, &|| false)["isError"], true);
+    assert_eq!(session.count("costs"), before + 1);
+
+    std::fs::create_dir(root.join("other")).unwrap();
+    settings::write(&app.profile_path("other"), &searches.presets["default"]).unwrap();
+    let request = json!({"id":2,"method":"tools/call","params":{"name":"web_search","arguments":call["input"]}});
+    mock.reply(&format!("{API}/responses"), 200, &events);
+    let answer = crate::claude_mcp::answer(app, "other", &request).unwrap();
+    assert_eq!(answer["result"]["content"][0]["text"], "Result");
+    let other = app.session("other");
+    assert_eq!(other.count("costs"), 1);
+    assert_eq!(crate::costs::prompted(&other), None);
+    let tracked = crate::plan_usage::report(app).unwrap();
+    let other_row = tracked["sessions"].as_array().unwrap().iter().find(|r| r["name"] == "other").unwrap();
+    assert_eq!(other_row["account"], id);
+    assert_eq!(other_row["all"]["search"], 0.6);
+    assert_eq!(other_row["all"]["requests"], 1);
+
+    // Two parallel MCP requests must allocate distinct cost ids and keep both totals.
+    for _ in 0..2 { mock.reply(&format!("{API}/responses"), 200, &events); }
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let answer = crate::claude_mcp::answer(app, "other", &request).unwrap();
+                assert_eq!(answer["result"]["content"][0]["text"], "Result");
+            });
+        }
+    });
+    assert_eq!(other.count("costs"), 3);
+    assert_eq!(other.last("costs").unwrap()["total"]["search"]["input"], 3000000);
+
     // Import through the create route, then send a real worker turn on the selected preset.
     settings::write(&path, &all).unwrap();
     let share_url = "https://chatgpt.com/share/12345678-1234-1234-1234-123456789abc";

@@ -129,6 +129,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
+        ("GET", ["api", "chatgpt", "usage"]) => crate::plan_usage::report(app).map(Some),
         ("POST", ["api", "settings"]) => app.ask(|reply| Routed::Provide(body.clone(), reply)).map(|all| Some(all.shown())),
         ("POST", ["api", "chatgpt", "share-page"]) => crate::share::fetch_page(&app.agent, body["link"].as_str().unwrap_or("")).map(|html| Some(Value::String(html))),
         ("POST", ["api", "chatgpt", "preview-import"]) => crate::share::preview(&body).map(Some),

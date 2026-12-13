@@ -96,6 +96,30 @@ priced as the planner prices them.
 ./target/release/connectome-web        # opens http://127.0.0.1:8080; add a provider's key in its Settings
 ```
 
+### Track ChatGPT usage
+
+The sidebar estimates ChatGPT credits for replies, memory generation and web searches.
+Open **Settings → Usage** or **All sessions** to compare sessions on each connection.
+**Last 7 days** is a rolling period. **All tracked** starts with the first recorded
+ChatGPT request after this update. The old token and dollar totals remain in **Context**.
+Older logs lack reliable times, provider or model information and are excluded from estimates.
+
+The session's `costs.jsonl` records the time, opaque connection ID, requested model,
+token counts and estimated credits for ChatGPT requests with reported usage.
+A fork counts only its own requests. The estimate uses [OpenAI's personal Standard
+rates](https://learn.chatgpt.com/docs/pricing) as of December 12, 2026, pricing cached
+input separately. New rates can be added in `app/src/plan_usage.rs`. Each record keeps its
+original estimate. Unknown models contribute tokens only. **Share** compares priced
+credits on that connection across the harness. Plan discounts, speed settings, extra
+fees, usage outside the harness and requests missing usage data can affect actual charges.
+
+When **Settings → Search** uses ChatGPT, the calling session records a separate
+search row, even if the conversation uses another provider or calls through the
+Connectome MCP server. SearXNG calls and searches handled directly by another
+provider add no ChatGPT credits. The panel reads local logs and makes no model
+or account requests. [Check plan usage](https://chatgpt.com/settings/usage) opens
+the account dashboard for actual plan limits.
+
 ### Use your ChatGPT account
 
 Open **Settings → Providers → Continue with ChatGPT**. Complete sign-in on the computer

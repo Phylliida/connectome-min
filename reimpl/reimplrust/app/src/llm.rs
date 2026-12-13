@@ -8,7 +8,9 @@
 use connectome::{blocks::Block, emit::Reader, json::{self, sparse, Json, Value}, obj, turns::Turn};
 use serde::{Deserialize, Serialize};
 use crate::tools::POLL;
-use std::{cell::Cell, io::{self, BufRead, BufReader, BufWriter, Write}, iter::Sum, ops::Add, time::Duration};
+#[cfg(test)]
+use std::cell::Cell;
+use std::{io::{self, BufRead, BufReader, BufWriter, Write}, iter::Sum, ops::Add, time::Duration};
 use ureq::tls::{PemItem, TlsConfig};
 
 pub struct Llm {
@@ -16,7 +18,7 @@ pub struct Llm {
     pub base: String, // e.g. https://api.anthropic.com
     pub key: String,
     pub agent: ureq::Agent,
-    pub spent: Cell<Usage>, // what its replies used since it was last taken
+    pub spent: std::cell::RefCell<crate::plan_usage::Meter>, // what its replies used since it was last taken
 }
 
 impl crate::settings::SessionSettings {
@@ -156,7 +158,7 @@ impl Llm {
         }
         let used = reply.used;
         let done = reply.ended(failed, keep)?;
-        self.spent.set(self.spent.get() + used);
+        self.spent.borrow_mut().add(used);
         Ok(done)
     }
 

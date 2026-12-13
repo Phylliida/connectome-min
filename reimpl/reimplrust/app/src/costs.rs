@@ -1,5 +1,5 @@
 //! What a session's requests used: its costs log (costs.jsonl), a record for each step's reply and each
-//! round of memories (Cost). A reply's record also says which message it is and which compile its
+//! round of memories, and for ChatGPT searches (Cost). A reply's record also says which message it is and which compile its
 //! request was built from: so the reply's prompt, as its provider counted it, calibrates the compile
 //! after it, and the page shows how the context folded between replies (Fold). A record the app can't
 //! read (a hand edit) is passed over.
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 /// What requests were for.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum For { Reply, Memories }
+pub enum For { Reply, Memories, Search }
 
 /// A record of the costs log: what requests `used`, and the session's running totals by what they
 /// were for; a reply's also says which message it is and which compile its request was built from,
@@ -28,6 +28,8 @@ struct Cost {
     #[serde(default, skip_serializing_if = "Option::is_none")] prompt: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] limits: Option<Limits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] spliced: Vec<serde_json::Value>, // what the splices before its requests came to (work.rs splice)
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    chatgpt: Vec<crate::plan_usage::Sample>,
     used: Usage,
     total: BTreeMap<For, Usage>,
 }
@@ -79,13 +81,20 @@ fn replies(s: &Session) -> impl Iterator<Item = Cost> + '_ {
 /// totals, for a reply of several requests the last one's `prompt`, the plan's `limits` Claude Code
 /// said, and what the splices before the requests came to (`spliced`); and the totals as the page
 /// shows them.
-pub fn spend(s: &Session, what: For, used: Usage, prompt: Option<f64>, limits: Option<Limits>, spliced: Vec<serde_json::Value>) -> Option<Spent> {
+pub fn spend(s: &Session, what: For, meter: impl Into<crate::plan_usage::Meter>, prompt: Option<f64>, limits: Option<Limits>, spliced: Vec<serde_json::Value>) -> Option<Spent> {
+    let crate::plan_usage::Meter { used, chatgpt, .. } = meter.into();
     if used.input + used.output == 0.0 { return None }
-    let mut total = costs(s).next().map(|c| c.total).unwrap_or_default();
+    // Claude Code can issue concurrent MCP searches while a worker records a reply.
+    // Allocate the row id and update cumulative totals together for every writer.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = costs(s).next();
+    let limits = if what == For::Search { previous.as_ref().and_then(|c| c.limits.clone()) } else { limits };
+    let mut total = previous.map(|c| c.total).unwrap_or_default();
     total.entry(what).and_modify(|t| *t = *t + used).or_insert(used);
     let reply = what == For::Reply;
     let (message, compile) = (reply.then(|| s.count("messages")), reply.then(|| s.count("compiles").checked_sub(1)).flatten());
-    let cost = Cost { what, message, compile, prompt, limits, spliced, used, total };
+    let cost = Cost { what, message, compile, prompt, limits, spliced, chatgpt, used, total };
     s.append("costs", serde_json::to_value(&cost).expect("a cost is JSON"));
     Spent::of(cost.total)
 }

@@ -231,7 +231,11 @@ pub fn messages(
         prefix.append(content);
         *content = prefix;
     }
-    llm.spent.set(llm.spent.get() + used);
+    let mut meter = llm.spent.borrow_mut();
+    meter.add(used);
+    if let Some(account) = plan.usage_id.get() {
+        meter.record(account, fields["model"].as_str().unwrap_or_default(), used);
+    }
     Ok(reply)
 }
 
@@ -286,7 +290,7 @@ fn request(
     unreachable!()
 }
 
-fn counted(response: &Value) -> Usage {
+pub(crate) fn counted(response: &Value) -> Usage {
     let u = &response["usage"];
     Usage {
         cost: None,

@@ -61,6 +61,12 @@ impl Account {
         B64.encode(digest::digest(&digest::SHA256, key.as_bytes()))
     }
 
+    // Identify a registration across sessions without putting an email, subject, or token in the log.
+    pub fn usage_id(&self) -> String {
+        let identity = json!(["usage", self.client_id, self.subject]).to_string();
+        B64.encode(digest::digest(&digest::SHA256, identity.as_bytes()))
+    }
+
     pub fn shown(&self) -> Value {
         json!({"email": self.email, "signed_in": self.grant.is_some(), "connected": self.grant.as_ref().is_some_and(Grant::enabled), "labels": self.labels, "efforts": self.efforts})
     }
@@ -230,10 +236,11 @@ fn verify(agent: &ureq::Agent, jwt: &str, client: &str, nonce: Option<&str>) -> 
 pub struct Plan {
     path: PathBuf,
     provider: String,
+    pub usage_id: std::sync::OnceLock<String>,
 }
 impl Plan {
     pub fn new(app: &App, provider: &str) -> Self {
-        Self { path: app.settings_path(), provider: provider.into() }
+        Self { path: app.settings_path(), provider: provider.into(), usage_id: Default::default() }
     }
     pub fn provider(&self) -> &str {
         &self.provider
@@ -247,6 +254,7 @@ impl Plan {
     // A concurrent request may already have rotated the token that received a 401.
     pub fn access(&self, agent: &ureq::Agent, rejected: Option<&str>) -> Result<String> {
         let usable = |a: &Account| -> Result<Option<String>> {
+            self.usage_id.get_or_init(|| a.usage_id());
             let g = a
                 .grant
                 .as_ref()

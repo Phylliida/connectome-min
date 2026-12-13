@@ -7,7 +7,7 @@
 //! its sources, on the account's plan.
 
 use super::{Outcome, Stopped, Tool, Toolbox, POLL};
-use crate::{chatgpt::{Plan, API}, context::NO_SEARCH, settings::Settings, App};
+use crate::{chatgpt::{Plan, API}, context::NO_SEARCH, costs::{self, For}, hub::{Event, Msg, Routed}, llm::Usage, plan_usage::Meter, settings::Settings, App};
 use connectome::{json::{self, Json, Value}, obj};
 use std::{io::{BufRead, BufReader}, sync::Mutex, time::{Duration, Instant}};
 
@@ -24,7 +24,7 @@ const MOST: u64 = 20;
 const MODELS: [&str; 2] = ["gpt-6-luna", "gpt-5.6-luna"];
 
 /// web_search as settings.json's `search` has it (unavailable without one), a call given app.limit.
-pub fn toolbox(app: &App, all: &Settings) -> Toolbox {
+pub fn toolbox(app: &App, name: &str, all: &Settings) -> Toolbox {
     let Some(search) = all.search.clone() else { return unavailable(NO_SEARCH) };
     let (agent, limit) = (app.agent.clone(), app.limit);
     if search.starts_with("http://") || search.starts_with("https://") {
@@ -37,7 +37,21 @@ pub fn toolbox(app: &App, all: &Settings) -> Toolbox {
         return unavailable(&format!("the ChatGPT account {search} lists no models: sign in again in Settings"));
     };
     let plan = Plan::new(app, &search);
-    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, stopped| search_chatgpt(&plan, &model, &agent, limit, input, stopped)) }])
+    // The calling session can be on any provider. Attribute only the search
+    // request to this ChatGPT connection and keep usage out of the tool result.
+    let (session, name, hub) = (app.session(name), name.to_owned(), app.hub.clone());
+    Toolbox(vec![Tool { definition: definition(), asks: true, run: Box::new(move |input, stopped| {
+        let mut used = Usage::default();
+        let result = search_chatgpt(&plan, &model, &agent, limit, input, stopped, &mut used);
+        if let Some(account) = plan.usage_id.get() {
+            let mut meter = Meter::from(used);
+            meter.record(account, &model, used);
+            if let Some(spent) = costs::spend(&session, For::Search, meter, None, None, vec![]) {
+                let _ = hub.send(Routed::To(name.clone(), Msg::Event(Event::Spent(spent))));
+            }
+        }
+        result
+    }) }])
 }
 
 /// web_search where there's no server to ask (super::unavailable).
@@ -86,7 +100,7 @@ fn search_searxng(base: &str, agent: &ureq::Agent, limit: Duration, input: &Valu
 
 /// A search by `model` on the ChatGPT account `plan`: OpenAI's hosted web search, at low effort, its
 /// report and sources given back as text (found). A token the API refuses is renewed once.
-fn search_chatgpt(plan: &Plan, model: &str, agent: &ureq::Agent, limit: Duration, input: &Value, stopped: Stopped) -> Outcome {
+fn search_chatgpt(plan: &Plan, model: &str, agent: &ureq::Agent, limit: Duration, input: &Value, stopped: Stopped, used: &mut Usage) -> Outcome {
     let query = input["query"].as_str().filter(|q| !q.trim().is_empty()).ok_or("web_search needs a query")?;
     let count = input["count"].as_u64().unwrap_or(10).clamp(1, MOST);
     let failed = |why: String| Value::from(format!("web_search through ChatGPT: {why}"));
@@ -114,13 +128,17 @@ fn search_chatgpt(plan: &Plan, model: &str, agent: &ureq::Agent, limit: Duration
         let line: String = line.map_err(|e| failed(e.to_string()))?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         let event = json::parse(data.as_bytes()).unwrap_or_default();
+        // A terminal event can contain usage even with no report or an empty output array.
+        if matches!(event["type"].as_str(), Some("response.completed" | "response.incomplete" | "response.failed")) {
+            *used = crate::responses::counted(&event["response"]);
+        }
         match event["type"].as_str() {
             Some("response.output_item.done") => items.push(event["item"].clone()),
             Some("response.failed" | "error") => {
                 let error = if event["type"] == "error" { &event["error"] } else { &event["response"]["error"] };
                 return Err(failed(error["message"].as_str().unwrap_or("the search failed").into()));
             }
-            Some("response.completed") => break,
+            Some("response.completed" | "response.incomplete") => break,
             _ => {}
         }
     }
