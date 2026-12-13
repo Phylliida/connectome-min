@@ -16,7 +16,7 @@
 //! it does Bash (guard.rs), here as well as when it asks, since the MCP server can be called other than
 //! through Claude Code's prompt; jobs, which lists them; stop_job, which kills one and its process group.
 
-use crate::{companion::Heard, context, guard, hub::Routed, settings::Sandbox, tools::{bash, Tool, Toolbox}, App};
+use crate::{companion::Heard, context, guard, hub::Routed, settings::{Sandbox, SessionSettings}, tools::{bash, Tool, Toolbox}, App};
 use connectome::{json::Value, obj};
 use std::{collections::BTreeMap, fs::{File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Command, ExitStatus, Stdio}, sync::{mpsc::{channel, RecvTimeoutError, Sender}, OnceLock}, time::{Duration, SystemTime}};
 
@@ -224,17 +224,30 @@ fn ask<T>(make: impl FnOnce(Sender<T>) -> Ask) -> Result<T, String> {
     answer.recv().map_err(|_| "the server's jobs have stopped".into())
 }
 
-/// Session `me`'s job tools, made from its settings as they are now: its workspace, its sandbox and
-/// its logs' directory. Working those out reads the session's settings and log (a broken one panics),
-/// so a run_job call that finds them broken fails, saying so.
-pub fn tools(app: &App, me: &str) -> Toolbox {
-    let setup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(PathBuf, PathBuf, Option<Sandbox>, bool), String> {
-        let (all, own) = (app.settings()?, app.profile(me)?);
-        let dir = own.workspace.clone().ok_or("a job runs in the session's workspace, and it has none")?;
-        let sandbox = own.sandbox.then(|| context::sandbox(app, me, &app.session(me), &all, &own));
-        Ok((dir, logs(app, me)?, sandbox, own.guard))
-    })).unwrap_or_else(|_| Err("the session's settings or log can't be read, as the server's stderr says".into()));
-    let session = me.to_string();
+/// A native session's job tools: tools' (the same as Claude Code's), declared whatever its settings say,
+/// and failing, saying why, unless its `jobs` is on (`own`) and the server has bash; run_job looks again
+/// as it's called, so turning jobs off while a call waits for the user stops it.
+pub fn native(app: &App, me: &str, own: &SessionSettings) -> Toolbox {
+    let why = if !app.bash { Some("the server runs without bash (--no-bash)") } else if !own.jobs { Some(context::JOBS_OFF) } else { None };
+    if let Some(why) = why { // from the definitions alone, reading nothing and making nothing
+        return Toolbox(definitions().into_iter().flat_map(|d| crate::tools::unavailable(d, why.into()).0).collect());
+    }
+    let profile = app.profile_path(me);
+    Toolbox(tools(app, me).0.into_iter().map(|t| match t.name() {
+        RUN => {
+            let (profile, run) = (profile.clone(), t.run);
+            Tool { run: Box::new(move |input, stopped| {
+                let now: SessionSettings = crate::settings::read(&profile)?;
+                if !now.jobs { return Err(context::JOBS_OFF.into()) }
+                run(input, stopped)
+            }), ..t }
+        }
+        _ => t,
+    }).collect())
+}
+
+/// The job tools' definitions: run_job's, jobs' and stop_job's, the same in every session.
+fn definitions() -> [Value; 3] {
     let run_description = "Run a command that should outlive your turn: a long computation, a fit, a server. It runs in bash in your workspace, in the same sandbox \
         as your commands (but with the network only if the sandbox's settings give it) and a process namespace of its own, so it keeps running after your turn \
         ends, till it ends, stop_job stops it, or the server stops. The job is its command: run it in the foreground (no trailing &), since what it leaves \
@@ -246,6 +259,25 @@ pub fn tools(app: &App, me: &str) -> Toolbox {
         "command" => obj! {"type" => "string", "description" => "The command, as bash -c takes it"},
     };
     let run_definition = obj! {"name" => RUN, "description" => run_description, "input_schema" => obj! {"type" => "object", "properties" => run_properties, "required" => vec!["name", "command"]}};
+    let list_definition = obj! {"name" => "jobs", "description" => "List your jobs: those running, and those that ended lately with how they ended, each with its log and command.",
+        "input_schema" => obj! {"type" => "object", "properties" => obj! {}}};
+    let stop_definition = obj! {"name" => "stop_job", "description" => "Stop one of your running jobs: its processes are killed at once (in a sandbox, everything it started).",
+        "input_schema" => obj! {"type" => "object", "properties" => obj! {"name" => obj! {"type" => "string", "description" => "The job's name"}}, "required" => vec!["name"]}};
+    [run_definition, list_definition, stop_definition]
+}
+
+/// Session `me`'s job tools, made from its settings as they are now: its workspace, its sandbox and
+/// its logs' directory. Working those out reads the session's settings and log (a broken one panics),
+/// so a run_job call that finds them broken fails, saying so.
+pub fn tools(app: &App, me: &str) -> Toolbox {
+    let setup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(PathBuf, PathBuf, Option<Sandbox>, bool), String> {
+        let (all, own) = (app.settings()?, app.profile(me)?);
+        let dir = own.workspace.clone().ok_or("a job runs in the session's workspace, and it has none")?;
+        let sandbox = own.sandbox.then(|| context::sandbox(app, me, &app.session(me), &all, &own));
+        Ok((dir, logs(app, me)?, sandbox, own.guard))
+    })).unwrap_or_else(|_| Err("the session's settings or log can't be read, as the server's stderr says".into()));
+    let session = me.to_string();
+    let [run_definition, list_definition, stop_definition] = definitions();
     let s = session.clone();
     let run = move |input: &Value, _: &dyn Fn() -> bool| {
         let name = input["name"].as_str().ok_or("run_job needs a name")?.to_string();
@@ -257,12 +289,8 @@ pub fn tools(app: &App, me: &str) -> Toolbox {
         }
         Ok(ask(|reply| Ask::Run { session: s.clone(), name, command, dir, logs, sandbox, reply })??.into())
     };
-    let list_definition = obj! {"name" => "jobs", "description" => "List your jobs: those running, and those that ended lately with how they ended, each with its log and command.",
-        "input_schema" => obj! {"type" => "object", "properties" => obj! {}}};
     let s = session.clone();
     let list = move |_: &Value, _: &dyn Fn() -> bool| Ok(ask(|reply| Ask::List { session: s.clone(), reply })?.into());
-    let stop_definition = obj! {"name" => "stop_job", "description" => "Stop one of your running jobs: its processes are killed at once (in a sandbox, everything it started).",
-        "input_schema" => obj! {"type" => "object", "properties" => obj! {"name" => obj! {"type" => "string", "description" => "The job's name"}}, "required" => vec!["name"]}};
     let s = session;
     let stop = move |input: &Value, _: &dyn Fn() -> bool| {
         let name = input["name"].as_str().ok_or("stop_job needs the job's name")?.to_string();

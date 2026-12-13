@@ -185,6 +185,11 @@ since one holds the keys:
   nor `config.merge_by_count` turn on; `fold_above` and `fold_to` can't be blank, `fold_to` stays at
   most `fold_above`, and that at most what the window leaves the reply (so a smaller window needs a
   lower band first); a chunk holds more than 0 tokens; and a merge takes 2 memories or more.
+- A session's `jobs` (off unless its file says otherwise; the page's checkbox Background jobs): on, its `run_job` starts a
+  command that outlives its turn, in bash in its workspace and its sandbox, asking first and judged by the guard as bash is;
+  `jobs` lists them and `stop_job` stops one; each one's output goes to `ROOT/.jobs/NAME/JOB.log`, which the session's sandbox
+  reads but can't write, and when one ends its exit and the end of its log come to the session as a message (`app/src/jobs.rs`).
+  Off, the tools fail, saying so. Claude Code sessions always have them, through connectome's MCP server.
 - `ROOT/NAME/draft.json`: the message you're writing to the session, as a JSON string, saved as you
   type it (one save at a time, the newest text next) and emptied as you send it, so each session
   keeps its own and a page opening the session, here or on another device, puts it back in the box.
@@ -221,14 +226,14 @@ be listed is stopped), in the usual format:
 ```
 
 The prompt (`app/src/context.rs`): a session's requests carry its system prompt and every tool's
-definition (those above, a partner's `message` and `finish`, `message_channel`, and the MCP servers')
+definition (those above, a partner's `message` and `finish`, `message_channel`, the jobs' `run_job`, `jobs` and `stop_job`, and the MCP servers')
 as its first request sent them, recorded in its log's `prompt.jsonl`, and every request after, memory
 requests too, sends that, however its settings change, so a change never has a provider read the
 conversation again; a fork starts with its parent's. The definitions are the same in every session,
 with no workspace, board, partner or channel in them, and the session's name is in none of it. A tool
-that can't run now (no workspace, images or questions off, no partner, no channel, no search server, or
-an MCP server's tool that's gone) fails at once, without asking, saying why; one the server gains
-after the first request (a new MCP server's) isn't the session's. What is true of the session now and
+that can't run now (no workspace, images, questions or jobs off, no partner, no channel, no search server, or
+an MCP server's tool that's gone) fails at once, without asking, saying why, so turning one on or off changes nothing a provider reads; one the server gains
+after the first request (a new MCP server's, or a new version's) joins the session's prompt at its next step, at the end of its tools, which has the provider read the conversation again that once. What is true of the session now and
 isn't in its prompt is its context message, a message of the participant `context` in the log: its
 name and what it was forked from, its workspace and sandbox, its boards, channels and partner, the
 tools it can't use and why, and, if you've changed its system prompt, the new one in full (its

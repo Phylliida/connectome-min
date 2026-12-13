@@ -1403,6 +1403,7 @@ function SessionForm({ preset }) {
     ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
     ${!inClaude && html`<label title="On, the model can look at image files in its workspace (read_image); only for a model that takes images, since an image in its context fails every request to one that doesn't"><input name="images" type="checkbox" defaultChecked=${!!s.images} /> Images: the model can look at them</label>`}
+    ${!inClaude && html`<label title="On, the model's run_job starts a command that outlives its turn (a long computation, a server), in its workspace and sandbox, asking you first; jobs lists them and stop_job stops one; when one ends, its exit and the end of its output come to the session as a message, which may start a turn. Off, the tools are still declared, so turning this on or off costs nothing, but fail. Claude Code sessions always have them"><input name="jobs" type="checkbox" defaultChecked=${!!s.jobs} /> Background jobs: commands that outlive the turn</label>`}
     ${!inClaude && html`<label title="On, the provider's server is asked to build each folded request's cache, and each memory request's, from pieces of conversations it has cached, so they aren't read again from the start (KV-SPLICE.md); only for a server that can, like the Kimi-K3 one"><input name="splice" type="checkbox" defaultChecked=${!!s.splice} /> Splice: build caches from pieces</label>`}
     <label>Window <input name="window" type="number" defaultValue=${s.window ?? ''} /></label>
     <label>Reply reserve <input name="reserve" type="number" defaultValue=${s.reserve ?? ''} /></label>
@@ -1662,6 +1663,8 @@ const views = {
   Grep: ({ pattern = '', path }) => [`Grep ${pattern}${path ? ` in ${path}` : ''}`],
   Glob: ({ pattern = '', path }) => [`Glob ${pattern}${path ? ` in ${path}` : ''}`],
   WebFetch: ({ url = '', prompt }) => [`Fetch ${url}`, prompt && html`<pre>${prompt}</pre>`],
+  run_job: ({ name = '', command = '' }) => [`Start job ${name}`, html`<pre>${command}</pre>`],
+  stop_job: ({ name = '' }) => [`Stop job ${name}`],
   Agent: ({ description = '', prompt }) => [`Agent: ${description}`, prompt && html`<pre>${prompt}</pre>`],
 };
 

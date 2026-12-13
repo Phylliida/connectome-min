@@ -186,6 +186,8 @@ pub struct SessionSettings {
     #[serde(default)] pub logs: bool,
     // whether it has a schedule: a crontab it edits, whose lines' messages come to it at their times (schedules.rs)
     #[serde(default)] pub schedule: bool,
+    // whether its job tools work (run_job, jobs, stop_job: jobs.rs): declared in every session, failing while this is off; Claude Code's always work
+    #[serde(default)] pub jobs: bool,
     // whether its shell commands are checked before they run, a risky one asking first and a destructive one refused (guard.rs)
     #[default(true)] #[serde(default = "on")] pub guard: bool,
     pub allow: BTreeSet<String>,          // the tools that run without asking

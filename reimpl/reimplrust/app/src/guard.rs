@@ -61,7 +61,7 @@ macro_rules! re {
 /// The guard's verdict on a call of `tool` with `input`, if it's a shell command (bash's, Claude
 /// Code's Bash, or a job's: jobs.rs) and the session (`own`) has the guard on.
 pub fn judge(own: &crate::settings::SessionSettings, tool: &str, input: &serde_json::Value) -> Option<Verdict> {
-    let shell = matches!(tool, "bash" | "Bash") || tool == crate::claude_mcp::called(crate::jobs::RUN);
+    let shell = matches!(tool, "bash" | "Bash" | crate::jobs::RUN) || tool == crate::claude_mcp::called(crate::jobs::RUN);
     if !own.guard || !shell { return None }
     Some(check(input["command"].as_str().unwrap_or(""), &Roots::here()))
 }
@@ -445,6 +445,8 @@ mod tests {
         assert_eq!(judge(&own, &job, &rm).map(|v| v.decision), judge(&own, "Bash", &rm).map(|v| v.decision));
         assert_eq!(judge(&own, &job, &rm).map(|v| v.decision), Some(Decision::Deny));
         assert!(judge(&own, "mcp__connectome__jobs", &rm).is_none());
+        assert_eq!(judge(&own, crate::jobs::RUN, &rm).map(|v| v.decision), Some(Decision::Deny)); // a native session's
+        assert!(judge(&own, "jobs", &rm).is_none());
     }
 
     use super::*;

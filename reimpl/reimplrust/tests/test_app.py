@@ -71,7 +71,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 APP = Path(os.environ.get('CONNECTOME_WEB') or HERE.parent / 'target' / 'release' / 'connectome-web')   # CONNECTOME_WEB: test that build instead
 WINDOW = 8000
-LIFTED = 4300   # lifted's window: without lifting, its context stops fitting by the 31st turn
+JOBS = 658   # the tokens the job tools' definitions add to every request, which the windows below were sized without
+LIFTED = 4300 + JOBS   # lifted's window: without lifting, its context stops fitting by the 31st turn
 seen = {'folds': {}, 'costs': {}, 'prompts': {}, 'calls': [], 'forming': False, 'prefills': 0, 'prefilled': [], 'failed': [], 'model': None, 'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0, 'problems': [], 'key': None, 'thought': 0, 'results': [], 'tool memories': 0, 'events': [], 'asked': [], 'limit': None, 'requests': [], 'retries': [], 'running': [], 'cut': [], 'planned': {}, 'passbacks': 0, 'forgetful': False, 'long-winded': False, 'memory max': [], 'heads': []}
 PONDERED = 'I weighed what this stretch should keep. '   # what a memory's summarizer thinks first: never sent again
 CIRCLE = ''.join(chr(0x4E00 + i * 7919 % 20000) for i in range(500))   # 1.5 KB of 500 distinct three-byte characters, so the stretch a loop is checked by starts inside one
@@ -675,13 +676,13 @@ def lifted(tls, ca) -> str:
             except urllib.error.HTTPError as error:
                 if error.code != 400 or not re.search('fold_|a chunk', json.loads(error.read())['error']):
                     raise SystemExit(f'{wrong} got {error.code}')
-        band, asked = {'window': 20000, 'fold_above': 5500, 'fold_to': 3500, 'config': {'compression_max_tokens': 24000}}, len(seen['memory max'])   # memories of up to 24000 tokens, past the library's 16000
+        band, asked = {'window': 20000, 'fold_above': 5500 + JOBS, 'fold_to': 3500 + JOBS, 'config': {'compression_max_tokens': 24000}}, len(seen['memory max'])   # memories of up to 24000 tokens, past the library's 16000
         overhead, contexts = call(port, '/api/s/banded/settings', band)['overhead'], []   # the tools and system prompt
         for t in range(40):
             contexts.append(chat(port, 'banded', 1, t, 20000)['armed'])
         folds = [i for i in range(1, len(contexts)) if contexts[i] < contexts[i - 1]]
-        if max(contexts) > 5500 - overhead or not folds or any(contexts[i] > 3500 - overhead for i in folds) or len(folds) > len(contexts) // 4:
-            raise SystemExit(f'contexts in a band of 3500 to 5500 tokens of prompt: {contexts}, folding at {folds}')
+        if max(contexts) > band['fold_above'] - overhead or not folds or any(contexts[i] > band['fold_to'] - overhead for i in folds) or len(folds) > len(contexts) // 4:
+            raise SystemExit(f'contexts in a band of {band["fold_to"]} to {band["fold_above"]} tokens of prompt: {contexts}, folding at {folds}')
         layers = [call(port, f'/api/s/banded/layer/{n}?from=0') for n in range(len(call(port, '/api/s/banded')['layers']))]
         within = lambda b, a: layers[a[0]][a[1]]['first'] <= layers[b[0]][b[1]]['first'] and layers[b[0]][b[1]]['last'] <= layers[a[0]][a[1]]['last']
         unfolding = [f for f in seen['folds']['banded'].values() if any(b[0] < a[0] and within(b, a) for a in f['from'] for b in f['into'])]
@@ -694,7 +695,7 @@ def lifted(tls, ca) -> str:
         if set(seen['memory max'][:asked]) != {20000} or set(seen['memory max'][asked:]) != {24000}:   # a first run's 20000, then the session's own
             raise SystemExit(f'memory requests asked for {seen["memory max"][:asked][:4]}, then {seen["memory max"][asked:][:4]} tokens')
         return f'{len(lifts)} lifted merges (the first L{lifts[0][0]} of {lifts[0][1]}), layers {state["layers"]}, frontier {state["frontier"]}; ' \
-               f'a turn waited for {sum(after[1:])} memories; contexts in a band of 3500 to 5500 folded {len(folds)} times in 40 turns, and given room grew by {grown} in a turn, unfolding none'
+               f'a turn waited for {sum(after[1:])} memories; contexts in a band of {band["fold_to"]} to {band["fold_above"]} folded {len(folds)} times in 40 turns, and given room grew by {grown} in a turn, unfolding none'
     finally:
         app.terminate()
         mock.shutdown()
@@ -1520,7 +1521,8 @@ def spliced(tls, ca) -> str:
             say(port, name, f'Message {said}: ' + ' '.join(f'word{said}x{i}' for i in range(80)))   # a turn that fails fails the part
             settle(port, name)
     try:
-        configure(root, f'https://localhost:{mock_port}/v1', 5800, 400, 200)   # its splices go to /kv/splice
+        configure(root, f'https://localhost:{mock_port}/v1', 7000, 400, 200)   # its splices go to /kv/splice; 5800 before the job tools, whose 658 tokens, priced
+        # densely as tool JSON while the mock counts a quarter of the bytes, keep its calibration from arming, so its contexts price higher too
         everything = json.loads(Path(root, 'settings.json').read_text())
         everything['presets']['default']['questions'] = False
         everything['providers']['default']['splice'] = True                 # as the provider's tick was saved before sessions had theirs
@@ -1798,7 +1800,8 @@ def chatted(turns, tls, ca, baseline) -> str:
         if (made := call(port, '/api/s/main/fork', {'at': 20, 'name': 'branch'})).get('messages') != 21:   # the fork as the page then shows it
             raise SystemExit(f'the fork answered {str(made)[:80]}, not its state with 21 messages')
         logged = lambda name, query: call(port, f'/api/s/{name}/messages?{query}')
-        parent, fork = logged('main', 'from=0&to=21'), logged('branch', 'from=0')
+        unfolded = lambda ms: [{k: v for k, v in m.items() if k != 'fold'} for m in ms]   # a fork's page shows only its own folds (ISSUES.md)
+        parent, fork = unfolded(logged('main', 'from=0&to=21')), unfolded(logged('branch', 'from=0'))
         if fork != parent:
             raise SystemExit('the fork does not share its parent\'s messages')
         if call(port, '/api/s/branch')['settings'] != call(port, '/api/s/main')['settings']:
@@ -1835,7 +1838,7 @@ def chatted(turns, tls, ca, baseline) -> str:
                 raise
         say(port, 'branch', None)
         learnt = [json.loads(line)['multiplier'] for line in Path(root, 'branch', 'compiles.jsonl').read_text().splitlines()][-3:]
-        if learnt[0] == learnt[1] or learnt[1] != learnt[2]:            # the failed request's compile learnt from the reply before it, and nothing since has
+        if (learnt[0] == learnt[1] and learnt[1] != 0.6) or learnt[1] != learnt[2]:   # the failed request's compile learnt from the reply before it (unless at its floor, 0.6), and nothing since has
             raise SystemExit(f'around a failed request the price multiplier went {learnt}')
         shown, mode = call(port, '/api/settings')['providers'], os.stat(os.path.join(root, 'settings.json')).st_mode & 0o777
         listed = next((p for p in shown if p['name'] == 'plain'), None)
@@ -2656,6 +2659,35 @@ def attached(tls, ca) -> str:
             raise SystemExit(f'with the guard off, git reset --hard asked {seen["asked"][asked:]}')
         call(port, '/api/s/up/settings', {'guard': True})
         say(port, 'up', 'echo next')
+        # background jobs: declared in every session, failing while off, so turning them on changes nothing the provider reads
+        prompts = lambda: [json.loads(l) for l in Path(root, 'up', 'prompt.jsonl').read_text().splitlines()]
+        before = prompts()
+        if [d['name'] for d in before[-1]['tools'] if 'job' in d['name']] != ['run_job', 'jobs', 'stop_job']:
+            raise SystemExit(f'the prompt declares {[d["name"] for d in before[-1]["tools"]]}')
+        say(port, 'up', 'call ' + json.dumps([['run_job', {'name': 'hi', 'command': 'echo job-said-hi'}]]))
+        if last() != 'the user has turned background jobs off':
+            raise SystemExit(f'with jobs off, run_job gave {last()!r}')
+        call(port, '/api/s/up/settings', {'jobs': True})
+        asked = len(seen['asked'])
+        say(port, 'up', 'call ' + json.dumps([['run_job', {'name': 'hi', 'command': 'echo job-said-hi'}]]))
+        if seen['asked'][asked:] != ['run_job'] or not last().startswith('Started job hi.'):
+            raise SystemExit(f'run_job asked {seen["asked"][asked:]} and gave {last()!r}')
+        heard = lambda: [b['text'] for m in call(port, '/api/s/up/messages') if m['participant'] == 'jobs' for b in m['content'] if b['type'] == 'text']
+        for _ in range(100):
+            if any('Job hi ended: exit code 0' in t and 'job-said-hi' in t for t in heard()): break
+            time.sleep(0.1)
+        else:
+            raise SystemExit(f'the job\'s end never came to the session: {heard()}')
+        if len(prompts()) != len(before):
+            raise SystemExit('turning jobs on changed the prompt')
+        # a tool the server gains joins the prompt once, at the next step, at the end of its tools
+        older = {**before[-1], 'id': len(before), 'tools': [d for d in before[-1]['tools'] if 'job' not in d['name']]}
+        with open(Path(root, 'up', 'prompt.jsonl'), 'a') as f: f.write(json.dumps(older) + '\n')
+        time.sleep(1)   # the turn the job's end started
+        say(port, 'up', 'echo next')
+        if [d['name'] for d in prompts()[-1]['tools'][-3:]] != ['run_job', 'jobs', 'stop_job'] or len(prompts()) != len(before) + 2:
+            raise SystemExit(f'a prompt without the job tools became {[d["name"] for d in prompts()[-1]["tools"]]}, in {len(prompts())} records')
+        call(port, '/api/s/up/settings', {'jobs': False})
         call(port, '/api/s/up/settings', {'logs': False})
         say(port, 'up', 'call ' + json.dumps([['bash', {'command': f'cat {mine} 2>&1 | head -c 200'}]]))
         if last() != f'cat: {mine}: No such file or directory\n\n[exit code 0]':
@@ -2991,7 +3023,7 @@ def progressed(tls, ca) -> str:
                 raise SystemExit(f'the job ended before a memory\'s {stage}: {heard}')
     same = lambda a, b: {k: v for k, v in a.items() if k != 'elapsed'} == {k: v for k, v in b.items() if k != 'elapsed'}
     try:
-        configure(root, f'https://localhost:{mock_port}/v1', 4000, 400, 200)
+        configure(root, f'https://localhost:{mock_port}/v1', 4000 + JOBS, 400, 200)
         call(port, '/api/sessions', {'name': 'slow'})
         seen['forgetful'] = True                                         # the memories due wait, their requests failing
         for t in range(8):

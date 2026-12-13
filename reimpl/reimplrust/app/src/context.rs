@@ -29,13 +29,23 @@ pub const QUESTIONS_OFF: &str = "the user has turned questions off";
 pub const NO_PARTNER: &str = "you have no partner";
 pub const NOT_COMPANION: &str = "only a companion turns Auto off";
 pub const NO_SEARCH: &str = "no search server is set";
+pub const JOBS_OFF: &str = "the user has turned background jobs off";
 const NO_CHANNEL: &str = "you're in no channel";
 const GONE: &str = "the server no longer has it";
 
-/// The prompt a session's requests carry, {system, tools}: as recorded, or, before its first request,
-/// what that records: its `system` prompt and the definitions of its `tools`.
+/// The prompt a session's requests carry, {system, tools}: as recorded, with the definitions of the
+/// `tools` the server has gained since appended (a step records it so again: one re-read, once), or,
+/// before its first request, what that records: its `system` prompt and the definitions of its `tools`.
 pub fn prompt(s: &Session, system: Option<&str>, tools: &Toolbox) -> Value {
-    s.last("prompt").unwrap_or_else(|| obj! {"system" => system, "tools" => tools.definitions()})
+    let Some(mut prompt) = s.last("prompt") else { return obj! {"system" => system, "tools" => tools.definitions()} };
+    let declared: Vec<String> = prompt["tools"].arr().iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
+    let gained: Vec<Value> = tools.0.iter().filter(|t| !declared.iter().any(|d| d == t.name())).map(|t| t.definition.clone()).collect();
+    if !gained.is_empty() {
+        let mut all = prompt["tools"].arr().to_vec();
+        all.extend(gained);
+        prompt["tools"] = Value::Array(all);
+    }
+    prompt
 }
 
 /// The tools `prompt` declares that the server no longer has (`tools` are those it has), each failing,
@@ -70,6 +80,9 @@ pub fn sandbox(app: &App, name: &str, s: &Session, all: &Settings, settings: &Se
     sandbox.rw.extend(boards::of(app, settings).iter().map(|b| app.board_path(b).to_string_lossy().into_owned()));
     sandbox.ro.extend(readable(app, s, settings));
     sandbox.rw.extend(writable(app, name, settings));
+    if settings.jobs { // its jobs' logs, which only the server writes (made as its first job starts: bound only if they're there)
+        sandbox.ro.extend(std::fs::canonicalize(&app.root).ok().map(|root| root.join(".jobs").join(name).to_string_lossy().into_owned()));
+    }
     sandbox
 }
 
@@ -119,7 +132,8 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
     let partnered = settings.partner().is_some();
     let have = tools.names();
     let mut off: Vec<String> = [(!settings.images, "read_image", IMAGES_OFF), (!settings.questions, "ask_user", QUESTIONS_OFF), (!partnered, "message and finish", NO_PARTNER),
-        (partnered && settings.accompanies.is_none(), "finish", NOT_COMPANION), (settings.channels.is_empty(), "message_channel", NO_CHANNEL), (!searching, "web_search", NO_SEARCH)]
+        (partnered && settings.accompanies.is_none(), "finish", NOT_COMPANION), (settings.channels.is_empty(), "message_channel", NO_CHANNEL), (!searching, "web_search", NO_SEARCH),
+        (!settings.jobs, "run_job, jobs and stop_job", JOBS_OFF)]
         .into_iter().filter(|&(on, ..)| on).map(|(_, tool, why)| format!("{tool} ({why})")).collect();
     off.extend(prompt["tools"].arr().iter().filter_map(|d| d["name"].as_str()).filter(|n| !have.contains(n)).map(|n| format!("{n} ({GONE})")));
     if !off.is_empty() {

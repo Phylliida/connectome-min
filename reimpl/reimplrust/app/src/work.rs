@@ -11,7 +11,7 @@
 //! hub what the pages following the job see (Msg). The user can stop a turn: it ends where it is
 //! (Worker::stopped). A Claude Code session's turn is Claude Code's instead (claude.rs).
 
-use crate::{api::brief, boards, channels, claude, guard, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
+use crate::{api::brief, boards, channels, claude, guard, jobs, claude_memory::Remembering, companion::{self, Heard, How}, context::{self, CONTEXT}, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{carried, Llm, Piece, Source, RETRIES}, settings::{self, Sandbox, SessionSettings}, tools::{self, ask, bash, edit, image, mcp, search, Toolbox}, App};
 use connectome::{blocks::{density_tokens, raw_tokens, At}, config::Config, drive::{append, current, drive}, emit::{answer, select, Fit, Reader, Refusal}, json::{self, sparse, Json, Value}, obj};
 use connectome::{memory::{l1s_due, stalled, Host, Request, INTERRUPTED}, planner::Node, store::Session, turns::Turn};
 use serde::Serialize;
@@ -92,7 +92,7 @@ impl Setup {
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
         let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
-        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + ask::tool();
+        let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + jobs::native(app, name, &settings) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
         let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);
         let gone = context::gone(&prompt, &tools);
@@ -582,7 +582,7 @@ impl Worker<'_> {
     fn step(&self, routing: &mut crate::responses::TurnState) -> Result<Stepped, String> {
         let (s, setup) = (&self.s, Setup::new(self.app, self.name)?);
         let (cfg, reserve) = (&setup.settings.config, setup.settings.reserve);
-        if s.count("prompt") == 0 { // its first request's, which every request after carries (context.rs)
+        if s.last("prompt").as_ref() != Some(&setup.prompt) { // its first request's, which every request after carries, with the tools it gained since (context.rs)
             s.append("prompt", setup.prompt.clone());
         }
         let mut turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;

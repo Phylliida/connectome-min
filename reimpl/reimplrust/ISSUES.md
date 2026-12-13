@@ -69,3 +69,11 @@ lists them and hears their ends.
 Fix: the server asks for a call of a tool that asks (`asks`) itself, through the session's thread as
 `Worker::allowed` does, with run_job in `--allowedTools` so Claude Code doesn't ask as well.
 
+## A fork's page doesn't show the folds before the messages it shares
+
+The page draws a line where the context folded before a reply (`costs::fold`, from the session's
+`costs.jsonl`), but a fork's costs log holds only its own requests, so a reply the fork shares with
+its parent shows the parent's fold line in the parent and none in the fork. Found 2026-12-13, when the
+job tools' definitions made the `chat` test's session fold before its fork point.
+
+Fix: for a fork's shared messages, read the fold from the parent's costs, as far as the fork shares.
