@@ -101,6 +101,7 @@ fn main() {
     let ca = flag("--ca").then(|| std::fs::read(arg("--ca", "")).expect("--ca"));
     let root = PathBuf::from(arg("--root", "sessions"));
     std::fs::create_dir_all(&root).expect("--root");
+    export::sweep(&root);
     let limit = Duration::from_secs_f64(arg("--tool-timeout", "600").parse().expect("--tool-timeout"));
     let schedule_gap = arg("--schedule-gap", "300").parse().expect("--schedule-gap: seconds");
     let mcp_config = std::fs::read_to_string(arg("--mcp", &root.join("mcp.json").to_string_lossy())).ok();

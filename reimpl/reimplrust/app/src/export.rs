@@ -45,12 +45,19 @@ fn log_name(file: &str) -> bool {
     file.chars().next().is_some_and(|c| c.is_ascii_lowercase()) && file.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// What imports left behind when the server stopped mid-way (`.import-*` folders, which only an import
+/// running writes), removed as the server starts.
+pub fn sweep(root: &Path) {
+    for left in fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".import-")) {
+        let _ = fs::remove_dir_all(left.path());
+    }
+}
+
 /// A session made from an exported file read from `from`, named `wanted` if given, else as it was
 /// exported, or, that name taken, NAME-2 and so on: its name. It's made in a hidden folder and moved
 /// into place whole, so a file that's cut short or wrong leaves nothing behind.
 pub fn import(app: &App, wanted: Option<&str>, from: &mut dyn BufRead) -> Result<String, String> {
     let made = app.root.join(format!(".import-{}-{:?}", std::process::id(), std::thread::current().id()));
-    let _ = fs::remove_dir_all(&made); // one this thread left, if the server stopped mid-import
     fs::create_dir(&made).map_err(|e| format!("can't make {}: {e}", made.display()))?;
     let read = read_into(app, &made, from);
     let placed = read.and_then(|head| place(app, &made, wanted, head));
@@ -87,7 +94,6 @@ fn read_into(app: &App, dir: &Path, from: &mut dyn BufRead) -> Result<Value, Str
         }
         out.flush().map_err(|e| format!("can't write {file}: {e}"))?;
     }
-    if !seen.contains("messages") { return Err("the file holds no messages".into()) }
     let mut own: SessionSettings = serde_json::from_value(head["settings"].clone()).map_err(|e| format!("the session's settings: {e}"))?;
     // what ties it to the server it came from: its partner, Claude Code's session, and the channels and boards this one hasn't
     (own.companion, own.accompanies, own.auto, own.claude_session) = (None, None, false, None);
@@ -106,9 +112,17 @@ fn place(app: &App, made: &Path, wanted: Option<&str>, head: Value) -> Result<St
     let mut n = 1;
     let name = loop {
         let name = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
-        match fs::rename(made, app.root.join(&name)) { // rename doesn't replace a folder with something in it
-            Ok(()) => break name,
-            Err(_) if app.root.join(&name).exists() => n += 1,
+        // claimed by making its folder, which no other import or session can then take (an empty folder
+        // there, which rename would replace, is someone's); the session moved onto the folder it claimed
+        match fs::create_dir(app.root.join(&name)) {
+            Ok(()) => match fs::rename(made, app.root.join(&name)) {
+                Ok(()) => break name,
+                Err(e) => {
+                    let _ = fs::remove_dir(app.root.join(&name));
+                    return Err(format!("can't put the session in place: {e}"));
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(format!("can't put the session in place: {e}")),
         }
     };

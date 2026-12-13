@@ -1843,7 +1843,9 @@ setInterval(() => document.visibilityState === 'visible' && listSessions().catch
 // own however long its clocks make it. A work week starts on Saturday, Thursday and Friday its days off.
 const PING = 15000, OFF_DAYS = [4, 5];   // Thursday and Friday
 let pinged = 0;
-for (const kind of ['keydown', 'pointerdown', 'wheel', 'scroll', 'touchstart']) {
+// not 'scroll': the page scrolls itself as a session's output comes, with no one there; a user's scroll
+// is a wheel, a key, a drag on the scrollbar (pointerdown) or a touch, which ping
+for (const kind of ['keydown', 'pointerdown', 'wheel', 'touchstart']) {
   window.addEventListener(kind, () => {
     if (document.visibilityState !== 'visible' || Date.now() - pinged < PING) return;
     pinged = Date.now();
@@ -1915,7 +1917,13 @@ function calendarWeeks(month) {
 }
 function Calendar() {
   const c = page.calendar, month = new Date(c.month), days = c.days ?? new Map();
-  const move = (by) => { page.calendar = { month: new Date(month.getFullYear(), month.getMonth() + by, 1).getTime(), day: c.day }; draw(); loadCalendar(); };
+  const move = (by) => {
+    const next = new Date(month.getFullYear(), month.getMonth() + by, 1).getTime();
+    const shown = calendarWeeks(next).flat().map(dayKey);   // the days it fetches: the chosen one stays only if it's one
+    page.calendar = { month: next, day: shown.includes(c.day) ? c.day : null };
+    draw();
+    loadCalendar();
+  };
   const most = Math.max(4 * 36e5, ...[...days.values()].map(worked));
   const chosen = c.day && days.get(c.day), start = c.day && new Date(c.day + 'T00:00').getTime(), length = c.day && nextDay(start) - start;
   return html`<dialog id="calendar" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.calendar = null; draw(); }}>

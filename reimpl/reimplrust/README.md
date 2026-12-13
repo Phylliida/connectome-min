@@ -217,7 +217,7 @@ since one holds the keys:
 The timer (`app/src/activity.rs`), under New session: the time you've worked in the harness this
 week (from Saturday; Thursday and Friday are marked as days off) and today; clicked, a calendar of
 each day's, a row a work week with its total, and a day's timeline of when you worked. While you do
-something on a page (a key, a click, a tap, a scroll, in a tab you can see), it pings the server, at
+something on a page (a key, a click, a tap, the mouse wheel, in a tab you can see; not a scroll by itself, since the page scrolls itself as a session's output comes), it pings the server, at
 most every 15 s; the server stamps each ping with its own clock, in milliseconds since 1970, and
 appends it to `ROOT/activity.jsonl` (`{"at": …}` a line, which you can edit by hand). Time worked is
 read from the pings alone, never counted by a clock that runs: each ping counts until the next, at
@@ -230,7 +230,7 @@ outside the harness none.
 Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,
 downloads it as one file, `NAME.connectome.jsonl` (`GET /api/s/NAME/export`), and New session's
 "Import from: Exported session" makes a session of it (`POST /api/import?name=NAME`, up to 4 GiB),
-named as the dialog says, or NAME-2 and so on if that's taken. The file is JSON lines, written and read a
+named as the dialog says, or NAME-2 and so on if that's taken (an empty folder of that name counts as taken). An import the server stopped in the middle of leaves a hidden folder, removed as the server starts. The file is JSON lines, written and read a
 line at a time: a head, `{connectome_session: 1, name, settings, draft, crontab}`, then each log as a
 line `{file, records}` and its records as the session reads them, so a fork comes whole, with what it
 shares of its parents, and is a session of its own where it lands. An import is checked record by

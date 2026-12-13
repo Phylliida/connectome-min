@@ -78,6 +78,7 @@ pub fn stretches(mut pings: Vec<u64>, now: u64) -> Vec<(u64, u64)> {
 
 /// The stretches in [from, to), cut to it.
 pub fn between(root: &Path, from: u64, to: u64, now: u64) -> Vec<(u64, u64)> {
+    if from >= to { return vec![] }
     stretches(pings(root), now).into_iter().filter(|&(start, end)| end > from && start < to).map(|(start, end)| (start.max(from), end.min(to))).collect()
 }
 
@@ -117,6 +118,7 @@ mod tests {
         assert_eq!(between(&root, 0, u64::MAX, 10 * MIN), [(0, 3 * MIN), (10 * MIN, 10 * MIN)]);
         assert_eq!(between(&root, 0, u64::MAX, 20 * MIN), [(0, 3 * MIN), (10 * MIN, 12 * MIN)]);
         assert_eq!(between(&root, MIN, 11 * MIN, 20 * MIN), [(MIN, 3 * MIN), (10 * MIN, 11 * MIN)]); // cut to the range
+        assert!(between(&root, 2 * MIN, MIN, 20 * MIN).is_empty() && between(&root, MIN, MIN, 20 * MIN).is_empty()); // a range backward or empty
         let now = ping(&root).unwrap();
         assert_eq!(between(&root, now, u64::MAX, now + MIN), [(now, now + MIN)]);
         fs::write(path(&root), "{\"at\":0}\n").unwrap(); // edited by hand: read again
