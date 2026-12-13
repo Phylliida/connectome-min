@@ -4,7 +4,7 @@
 //! carry an x-connectome header (another site's page can't send one without a CORS preflight, which
 //! this server never approves), since a POST can change where the key goes.
 
-use crate::{files, boards, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
+use crate::{files, boards, export, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
 use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
@@ -33,6 +33,9 @@ const GATEWAY_BODY_LIMIT: u64 = 1 << 30;
 
 /// The largest file uploaded into a session's workspace (upload), written as it comes, never held whole.
 const UPLOAD_LIMIT: u64 = 512 << 20;
+
+/// The largest session imported (export.rs), read as it comes, never held whole.
+const IMPORT_LIMIT: u64 = 4 << 30;
 
 /// How long a page may keep a write waiting before it's left behind.
 const PAGE_WAIT: Duration = Duration::from_secs(30);
@@ -83,6 +86,20 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         io::copy(&mut body, &mut io::sink())?; // read whole even when refused, as below
         return match saved {
             Ok(v) => send(&mut stream, "200 OK", "application/json", json::to_string(&v).as_bytes()),
+            Err((status, why)) => fail(&mut stream, status, &why),
+        };
+    }
+    if (method, path) == ("POST", "/api/import") { // a session exported from a server, read as it comes
+        let mut body = BufReader::new((&mut reader).take(length));
+        let wanted = query.split('&').find_map(|kv| kv.strip_prefix("name=")).filter(|n| !n.is_empty());
+        let imported = match () {
+            _ if !ours => Err(("403 Forbidden", "this server answers only its own page".to_string())),
+            _ if length > IMPORT_LIMIT => Err(("413 Content Too Large", format!("an import takes {} GiB at most", IMPORT_LIMIT >> 30))),
+            _ => export::import(app, wanted, &mut body).map_err(|why| ("400 Bad Request", why)),
+        };
+        io::copy(&mut body, &mut io::sink())?;
+        return match imported {
+            Ok(name) => send(&mut stream, "200 OK", "application/json", json::to_string(&obj! {"name" => name}).as_bytes()),
             Err((status, why)) => fail(&mut stream, status, &why),
         };
     }
@@ -196,6 +213,13 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
     let s = app.session(name);
     match (method, rest) {
         ("GET", []) => Ok(Some(state(app, name, &s))),
+        ("GET", ["export"]) => { // the session as a file to import elsewhere (export.rs), as it's read
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/jsonl\r\ncontent-disposition: attachment; filename=\"{name}.connectome.jsonl\"\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n");
+            if stream.write_all(head.as_bytes()).is_ok() {
+                let _ = export::write(app, name, &mut BufWriter::new(&mut *stream));
+            }
+            Ok(None)
+        }
         ("GET", ["messages"]) => {
             let (from, messages) = listing(&s, "messages", 200, query);
             let folds = costs::folds(&s, from);

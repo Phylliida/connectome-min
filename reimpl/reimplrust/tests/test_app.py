@@ -1985,6 +1985,21 @@ def chatted(turns, tls, ca, baseline) -> str:
         _, _, times = say(port, 'branch', 'answer slowly please')
         if len(times) < 5 or times[-1] - times[0] < 0.75:
             raise SystemExit(f'the reply reached the page all at once: {len(times)} pieces over {times[-1] - times[0]:.2f} s')
+        settle(port, 'branch')
+        exported = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/s/branch/export', timeout=60).read()   # the fork as one file, its parent's share with it (export.rs)
+        imported = lambda data, name: urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/api/import?name={name}', data=data, headers={'x-connectome': '1'}), timeout=60)
+        carried = json.loads(imported(exported, 'carried').read())['name']
+        again = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/s/carried/export', timeout=60).read()
+        shown = lambda name: {k: call(port, f'/api/s/{name}')[k] for k in ('messages', 'layers', 'frontier')}
+        if carried != 'carried' or again.split(b'\n')[1:] != exported.split(b'\n')[1:] or shown('carried') != shown('branch') \
+                or call(port, '/api/s/carried/messages?from=0') != call(port, '/api/s/branch/messages?from=0') or Path(root, 'carried', 'fork.json').exists():
+            raise SystemExit(f'the imported fork is {carried}: {shown("carried")}, not {shown("branch")}, or its logs changed on the way')
+        try:
+            imported(exported[:len(exported) * 2 // 3], 'halfway')
+            raise SystemExit('a session file cut short was imported')
+        except urllib.error.HTTPError as refused:
+            if 'cut short' not in json.loads(refused.read())['error'] or [d for d in os.listdir(root) if d.startswith(('halfway', '.import'))]:
+                raise SystemExit(f'a session file cut short was refused so: {os.listdir(root)}')
         return (f'main: {state["messages"]} messages, layers {state["layers"]}, context {state["armed"]:.0f}/{WINDOW} tokens, multiplier {state["multiplier"]:.3f}; '
                 f'branch: {forked["messages"]} messages, layers {forked["layers"]}; app peak memory {peak_kb(app.pid)} KB')
     finally:

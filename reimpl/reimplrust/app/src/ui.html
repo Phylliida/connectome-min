@@ -91,6 +91,7 @@ dialog .buttons small { margin-right: auto; }
 #sessions small, #channel-list small, #board-list small { color: var(--muted); }
 h2.with-button { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
 h2 .add { padding: 0 7px; font-size: 14px; line-height: 20px; color: var(--muted); }
+h2 a.button { margin-top: 0; font-size: 12px; text-transform: none; letter-spacing: 0; text-decoration: none; border: 1px solid var(--line); border-radius: 5px; }
 
 #about { margin: 0 0 14px; }
 
@@ -482,7 +483,8 @@ const App = () => {
     </section>
     <aside id="memory" hidden=${!page.panels.right}>
       ${b != null ? html`<h2>${b}</h2><${BoardPanel} />` : c != null ? html`<h2>#${c}</h2><${ChannelAbout} /><${Members} />` : html`
-      <h2>Session</h2>
+      <h2 class="with-button">Session <a class="button add" id="export" href=${'/api/s/' + current() + '/export'} download=${current() + '.connectome.jsonl'}
+        title="Download the session as one file, its whole history and memories (a fork's too), which New session imports on another server">Export</a></h2>
       <${Companion} />
       <${Memberships} />
       <${BoardMemberships} />
@@ -1012,6 +1014,16 @@ function NewSession() {
     made.error = '';
     draw();
     try {
+      if (made.importing === 'session') {   // a session exported from a server (export.rs): its own settings, so no preset or workspace
+        const file = e.target.elements.sessionFile.files[0];
+        const response = await fetch('/api/import?name=' + encodeURIComponent(sessionName), {method: 'POST', headers: {'x-connectome': '1'}, body: file});
+        const answer = await response.json();
+        if (!response.ok) throw new Error(answer.error);
+        page.creating = null;
+        await listSessions();
+        location.hash = answer.name;
+        return;
+      }
       const body = { name: sessionName, preset: preset.value, workspace: (workspace.value === OTHER ? path.value.trim() : workspace.value) || null };
       if (made.importing && !made.review) {
         let data;
@@ -1064,10 +1076,13 @@ function NewSession() {
     <form class="settings" onSubmit=${create}>
       <h2>New session</h2>
       <label>Name <input id="newname" name="name" required pattern="[A-Za-z0-9_\\-]+" title="Letters, digits, - and _" placeholder="letters, digits, - and _" /></label>
-      <label title="Its settings start as a copy of the preset's; Settings edits the presets">Preset <select id="newpreset" name="preset">${Object.keys(page.presets).map((p) => html`<option selected=${p === (page.presets[page.preset] ? page.preset : 'default')}>${p}</option>`)}</select></label>
+      <label hidden=${made.importing === 'session'} title="Its settings start as a copy of the preset's; Settings edits the presets">Preset <select id="newpreset" name="preset">${Object.keys(page.presets).map((p) => html`<option selected=${p === (page.presets[page.preset] ? page.preset : 'default')}>${p}</option>`)}</select></label>
       <label>Import from <select name="importSource" disabled=${made.busy} onChange=${(e) => { made.importing = e.target.value; made.chats = []; resetSource(); }}>
-        <option value="">Blank conversation</option><option value="chatgpt">ChatGPT share link</option><option value="file">Saved ChatGPT page</option><option value="json">ChatGPT conversation JSON</option>
+        <option value="">Blank conversation</option><option value="session">Exported session</option><option value="chatgpt">ChatGPT share link</option><option value="file">Saved ChatGPT page</option><option value="json">ChatGPT conversation JSON</option>
       </select></label>
+      ${made.importing === 'session' && html`<label>Session file <input type="file" name="sessionFile" accept=".jsonl,.connectome.jsonl" required disabled=${made.busy} /></label>
+        <small>A file from a session's Export, here or on another server. It comes with its own settings, history and memories; the name above is the one it gets here
+          (taken, it gets -2 and so on). Its partner, channels and boards that aren't on this server, and a Claude Code session's own conversation, stay behind.</small>`}
       ${made.importing === 'chatgpt' && html`<label>Share link <input name="share" type="url" onInput=${resetSource} disabled=${made.busy} required placeholder="https://chatgpt.com/share/…" /></label>`}
       ${made.importing === 'file' && html`<label>Saved page <input type="file" name="savedPage" onChange=${resetSource} disabled=${made.busy} accept=".html,.htm,text/html" required /></label>
         <small>Open the conversation in your browser and save the page as HTML. Select the HTML file here.</small>`}
@@ -1076,24 +1091,24 @@ function NewSession() {
         ${made.chats?.length > 0 && html`<label>Conversation <select name="conversation" onChange=${resetSource} disabled=${made.busy}>
           ${made.chats.map((c,i) => html`<option value=${i}>${c.title || c.conversation_id || c.id || 'Untitled conversation'}</option>`)}
         </select></label>`}`}
-      ${made.importing && html`<details><summary>Capture a long chat from its open tab</summary>
+      ${made.importing && made.importing !== 'session' && html`<details><summary>Capture a long chat from its open tab</summary>
         <p>Drag <a href=${captureBookmark()} draggable="true" onClick=${e => e.preventDefault()}>Capture ChatGPT conversation</a> to your bookmarks bar.
         Open the chat on chatgpt.com, activate the bookmark, and keep the tab open while it scrolls.
         Check the reply count, save the JSON, then choose ChatGPT conversation JSON above.</p></details>`}
       ${made.review && html`<p>${made.review.counts.questions} user messages · ${made.review.counts.replies} assistant replies</p>
         ${made.review.counts.visible_only && html`<small class="warn">This page contains only the messages rendered when it was saved or fetched. If earlier replies are missing, use a conversation JSON export.</small>`}`}
-      <label>Workspace, where its tools run <select id="newspace" name="workspace" onChange=${choose}>
+      ${made.importing !== 'session' && html`<label>Workspace, where its tools run <select id="newspace" name="workspace" onChange=${choose}>
         ${workspaces.map((w) => html`<option value=${w} selected=${w === made.workspace}>${w}</option>`)}
         <option value="" selected=${made.workspace === ''}>No workspace</option>
         <option value=${OTHER} selected=${made.workspace === OTHER}>Another directory…</option>
       </select></label>
       ${made.workspace === OTHER && html`<input id="newpath" name="path" required list="folders" defaultValue="~/" placeholder="/its/path, or ~/its/path" onFocus=${offer} onInput=${offer} />
         <small>The folder its bash and edit work in. Type its path (~/ is your home folder) and pick from the folders offered as you go.</small>`}
-      ${made.workspace === '' && html`<small class="warn">Without a workspace it has no bash and no edit: it can't run commands or touch files. Its other tools still work, and a workspace can be given later in its settings.</small>`}
+      ${made.workspace === '' && html`<small class="warn">Without a workspace it has no bash and no edit: it can't run commands or touch files. Its other tools still work, and a workspace can be given later in its settings.</small>`}`}
       <small class="warn">${made.error}</small>
       <div class="buttons">
         <button type="button" onClick=${(e) => e.target.closest('dialog').close()}>Cancel</button>
-        <button class="primary" disabled=${made.busy || (made.importing === 'json' && !made.chats?.length)}>${made.busy ? 'Working…' : made.importing && !made.review ? 'Review import' : made.review?.counts.visible_only ? 'Import visible messages' : 'Create'}</button>
+        <button class="primary" disabled=${made.busy || (made.importing === 'json' && !made.chats?.length)}>${made.busy ? 'Working…' : made.importing === 'session' ? 'Import' : made.importing && !made.review ? 'Review import' : made.review?.counts.visible_only ? 'Import visible messages' : 'Create'}</button>
       </div>
     </form>
   </dialog>`;

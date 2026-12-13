@@ -33,7 +33,7 @@ impl App {
     /// Session `name`'s schedule's directory, which its sandbox binds read-write.
     pub fn schedule_dir(&self, name: &str) -> PathBuf { self.schedules_path().join(name) }
 
-    fn crontab_path(&self, name: &str) -> PathBuf { self.schedule_dir(name).join("crontab") }
+    pub(crate) fn crontab_path(&self, name: &str) -> PathBuf { self.schedule_dir(name).join("crontab") }
 }
 
 /// When a line fires: cron's five fields, every so many seconds, or once.

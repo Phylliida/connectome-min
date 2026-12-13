@@ -214,6 +214,20 @@ since one holds the keys:
   `jobs` lists them and `stop_job` stops one; each one's output goes to `ROOT/.jobs/NAME/JOB.log`, which the session's sandbox
   reads but can't write, and when one ends its exit and the end of its log come to the session as a message (`app/src/jobs.rs`).
   Off, the tools fail, saying so. Claude Code sessions always have them, through connectome's MCP server.
+Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,
+downloads it as one file, `NAME.connectome.jsonl` (`GET /api/s/NAME/export`), and New session's
+"Import from: Exported session" makes a session of it (`POST /api/import?name=NAME`, up to 4 GiB),
+named as the dialog says, or NAME-2 and so on if that's taken. The file is JSON lines, written and read a
+line at a time: a head, `{connectome_session: 1, name, settings, draft, crontab}`, then each log as a
+line `{file, records}` and its records as the session reads them, so a fork comes whole, with what it
+shares of its parents, and is a session of its own where it lands. An import is checked record by
+record (a file cut short or changed is refused, and leaves nothing), made in a hidden folder and moved
+into place whole. What ties a session to the server it left stays behind: its partner and Auto, the
+channels and boards the new server hasn't, and a Claude Code session's own conversation, which Claude
+Code keeps in ~/.claude (its log, memories and costs come; its next turn starts a new Claude Code
+session). Its workspace path comes as it was, and its jobs' logs and uploads stay where they were.
+To move every session at once, copy `ROOT` instead.
+
 - `ROOT/NAME/draft.json`: the message you're writing to the session, as a JSON string, saved as you
   type it (one save at a time, the newest text next) and emptied as you send it, so each session
   keeps its own and a page opening the session, here or on another device, puts it back in the box.
