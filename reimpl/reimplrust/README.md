@@ -136,7 +136,7 @@ since one holds the keys:
   offers a session on it (the page's Settings edits them, adds providers and deletes them, all but
   those a preset is on); `presets`, what a new session can start with, by name, each a session's
   settings (below) that a new session's file starts as a copy of (the page's new-session dialog
-  chooses one, `default` if none is named, and gives the workspace, warning that without one the
+  chooses one, `default` if none is named, the dialog starting on the one the last session made in this browser started from, and gives the workspace, warning that without one the
   session has no bash or edit; as a workspace's path is typed there, or in a session's settings, the
   page offers the folders it can go on to, from `POST /api/folders`); the page's Settings, on its
   Presets tab, edits a preset's main fields as a session's are edited and refused, adds one as a
@@ -204,7 +204,7 @@ may touch), `read_image` (failing while the session's `images` is off: an image 
 as `edit` finds files and read as it reads them, given back as an image after its path; it takes PNG,
 JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3.75 MB, 5 MB in
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
-request after it; off by default for the same reason, for models that take no images), `web_search` (failing unless settings.json names a SearXNG server: a query asked through its JSON
+request after it; off by default for the same reason, for models that take no images; its card on the page, opened, shows the image from its file, if it's still in a workspace, never from the log), `web_search` (failing unless settings.json names a SearXNG server: a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
 back as text, each one's title, address, date when known and excerpt; one search every 10 s at most, across all sessions, a call waiting for its turn), `ask_user` (failing while the
 session's `questions` is off: one to four questions, each with two to four options to pick, one or

@@ -141,6 +141,7 @@ h2 .add { padding: 0 7px; font-size: 14px; line-height: 20px; color: var(--muted
 .group summary { cursor: pointer; padding: 4px 0; list-style: none; }   /* a click on the header folds its group; no arrow */
 .group summary::-webkit-details-marker { display: none; }
 .group summary small { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+details.tool img.looked { display: block; max-width: 100%; max-height: 60vh; margin: 6px 0; border-radius: 6px; }
 #recent .more { margin: 2px 6px 4px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
 
 /* the chat: a line where the speaker changes, then each block a bubble, the user's on the right */
@@ -321,6 +322,7 @@ const page = {
   detail: '',                             // the memory or chunk the pyramid last showed, in the session open
   folded: new Set(),                      // the workspaces whose groups are folded, kept in this browser
   recent: null,                           // how many of the recent sessions show, past RECENT once More is clicked
+  preset: 'default',                      // the preset the last session made here started from, the new-session dialog's default, kept in this browser
   collapsed: new Set(),                   // boards' columns collapsed to their headers, as board/column, kept in this browser
   dragging: null,                         // what's dragged on the board: a task {file, from} or a column {column}
   over: null,                             // the column it's dragged over, and where it would go: {column, side: into, before or after}
@@ -1017,6 +1019,8 @@ function NewSession() {
       }
       if (made.review) body.import_page = {...made.review.data, accept_visible: made.review.counts.visible_only};
       await api('/api/sessions', body);
+      page.preset = preset.value;   // the dialog's default next time, in this browser
+      try { localStorage.setItem('preset', preset.value); } catch { /* no storage here: kept until the page reloads */ }
       if (page.creating !== made) { listSessions(); return; }
       page.creating = null;
       location.hash = sessionName;
@@ -1047,7 +1051,7 @@ function NewSession() {
     <form class="settings" onSubmit=${create}>
       <h2>New session</h2>
       <label>Name <input id="newname" name="name" required pattern="[A-Za-z0-9_\\-]+" title="Letters, digits, - and _" placeholder="letters, digits, - and _" /></label>
-      <label title="Its settings start as a copy of the preset's; Settings edits the presets">Preset <select id="newpreset" name="preset">${Object.keys(page.presets).map((p) => html`<option selected=${p === 'default'}>${p}</option>`)}</select></label>
+      <label title="Its settings start as a copy of the preset's; Settings edits the presets">Preset <select id="newpreset" name="preset">${Object.keys(page.presets).map((p) => html`<option selected=${p === (page.presets[page.preset] ? page.preset : 'default')}>${p}</option>`)}</select></label>
       <label>Import from <select name="importSource" disabled=${made.busy} onChange=${(e) => { made.importing = e.target.value; made.chats = []; resetSource(); }}>
         <option value="">Blank conversation</option><option value="chatgpt">ChatGPT share link</option><option value="file">Saved ChatGPT page</option><option value="json">ChatGPT conversation JSON</option>
       </select></label>
@@ -1619,6 +1623,8 @@ const views = {
   bash: ({ command = '' }) => [html`<span class="cmd">${command}</span>`],
   web_search: ({ query = '' }) => [html`<span class="query">${ICONS.search()}${query}</span>`],
   edit: (input, result) => [`edit ${input.path ?? ''}`, html`<${Change} edit=${input} result=${result} />`],
+  read_image: ({ path = '' }) => [`read_image ${path}`, path && html`<img class="looked" loading="lazy" src=${onDisk(path)} alt=${path}
+    onError=${(e) => e.target.replaceWith(Object.assign(document.createElement('small'), { textContent: 'The image is no longer on disk (or not in a workspace).' }))} />`],
   Bash: (input) => views.bash(input),
   WebSearch: (input) => views.web_search(input),
   Edit: ({ file_path = '', old_string = '', new_string = '', replace_all }, result) =>
@@ -1630,6 +1636,9 @@ const views = {
   WebFetch: ({ url = '', prompt }) => [`Fetch ${url}`, prompt && html`<pre>${prompt}</pre>`],
   Agent: ({ description = '', prompt }) => [`Agent: ${description}`, prompt && html`<pre>${prompt}</pre>`],
 };
+
+// a file of the session's workspace (a path relative to it, or absolute), as this server serves it at its own path (files.rs)
+const onDisk = (path) => (path.startsWith('/') ? path : `${state?.settings?.workspace ?? ''}/${path}`).split('/').map(encodeURIComponent).join('/');
 
 // a call's card, open until its result joins it, then folded unless it shows a diff (Change), with the buttons
 // that answer whether it may run while it's `asking`, and saying so while it's `running`; a result
@@ -2565,6 +2574,7 @@ function grow(part, piece) {
 }
 
 try { page.folded = new Set(JSON.parse(localStorage.getItem('folded')) || []); } catch { /* no storage here: groups start open */ }
+try { page.preset = localStorage.getItem('preset') || 'default'; } catch { /* no storage here: the dialog starts on default */ }
 try { page.collapsed = new Set(JSON.parse(localStorage.getItem('collapsed')) || []); } catch { /* no storage here: columns start expanded */ }
 try { Object.assign(page.panels, JSON.parse(localStorage.getItem('panels'))); } catch { /* no storage here: both sides show */ }
 window.onhashchange = () => {
