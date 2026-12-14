@@ -78,7 +78,9 @@ impl App {
 
     fn draft_path(&self, name: &str) -> PathBuf { self.root.join(name).join("draft.json") }
 
-    fn seen_path(&self, name: &str) -> PathBuf { self.root.join(name).join("seen.json") }
+    /// What the user last saw of a session: beside the sessions, not in its folder, whose time the
+    /// sidebar sorts a session with no messages of its own by (api's modified).
+    fn seen_path(&self, name: &str) -> PathBuf { self.root.join(".seen").join(format!("{name}.json")) }
 
     fn turn_status_path(&self, name: &str) -> PathBuf { self.root.join(name).join("turn_status.json") }
 

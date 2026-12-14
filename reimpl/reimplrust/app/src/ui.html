@@ -555,19 +555,30 @@ const App = () => {
 // at once when it's shown again, and as the page opens another session; with it, the session the page
 // shows, which the user has thereby seen (green and red are what came since they last did, on any page)
 const STATUS_EVERY = 3000;
-let statusing = false;
-async function loadStatus() {
-  if (statusing || document.visibilityState !== 'visible') return;
+// The session it shows is seen as it's left too (another opened, or the tab hidden), so one watched as it
+// finishes and left before the next ask isn't green; a change while an ask is out asks again after it.
+let statusing = false, statusAgain = false, statusShown = null, statusLeft = null;
+async function loadStatus(left = null) {
+  if (left) statusLeft = left;   // kept until an ask carries it
+  if (document.visibilityState !== 'visible') return;
+  if (statusing) { statusAgain = true; return; }
   statusing = true;
   try {
-    const now = await api('/api/status', { viewing: current() || null });
+    [statusShown, left, statusLeft] = [current() || null, statusLeft, null];
+    const now = await api('/api/status', { viewing: statusShown, left });
     if (JSON.stringify(now) !== JSON.stringify(page.status)) { page.status = now; redraw(); }
   } catch { /* the server's away: the colors stay as they were until it answers */ }
-  finally { statusing = false; }
+  finally {
+    statusing = false;
+    if (statusAgain) { statusAgain = false; loadStatus(); }
+  }
 }
 setInterval(loadStatus, STATUS_EVERY);
-document.addEventListener('visibilitychange', loadStatus);
-window.addEventListener('hashchange', () => setTimeout(loadStatus));   // once the page shows the session it opened
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') return loadStatus();
+  if (statusShown) fetch('/api/status', { ...post({ left: statusShown }), keepalive: true }).catch(() => {});   // seen as the tab goes
+});
+window.addEventListener('hashchange', () => { const left = statusShown; setTimeout(() => loadStatus(left)); });   // once the page shows the session it opened
 
 // the sessions: the most recently changed first, from every workspace, RECENT at a time (More shows
 // RECENT more); then grouped by workspace (those without one last), a companion in its session's

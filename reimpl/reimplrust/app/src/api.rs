@@ -7,7 +7,7 @@
 use crate::{activity, files, boards, export, channels::{self, Post}, claude::{self, Limits}, claude_mcp, companion, costs::{self, Compile, Fold, Spent}, gateway, hub::{Event, Job, Msg, Queued, Routed}, settings::{self, Formed, SessionSettings}, transcription, work::Setup, App};
 use connectome::{config::Config, json::{self, sparse, Json, Value}, memory::Recorded, obj, planner::chunks, store::Session};
 use serde::{Serialize, Serializer};
-use std::{collections::{BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, net::TcpStream, path::Path, sync::mpsc::{channel, RecvTimeoutError}, time::Duration};
 use std::{any::Any, panic::{catch_unwind, AssertUnwindSafe}};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
@@ -146,7 +146,10 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
-        ("POST", ["api", "status"]) => Ok(Some(statuses(app, body["viewing"].as_str()))), // each session that isn't settled or seen, and what it's doing
+        ("POST", ["api", "status"]) => { // each session that isn't settled or seen, and what it's doing; the session the page shows, and one it just left, are seen
+            let viewing: Vec<&str> = [&body["viewing"], &body["left"]].into_iter().filter_map(|v| v.as_str()).collect();
+            Ok(Some(statuses(app, &viewing)))
+        }
         ("POST", ["api", "activity"]) => { // the user did something on a page (activity.rs), in the session it shows, if it shows one
             let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
             activity::ping(&app.root, !shown.is_some_and(|s| s.not_coding)).map(|at| Some(obj! {"at" => at}))
@@ -506,24 +509,46 @@ fn covers(s: &Session, cfg: &Config) -> Vec<Vec<(u64, u64)>> {
 /// the user last saw it, or "unseen" if its log grew since then (seen.json). The session the page shows
 /// (`viewing`, which it says only while its tab is visible) is seen first. A session the user has never
 /// seen has its seen.json made as it is now, so only what comes after shows.
-pub(super) fn statuses(app: &App, viewing: Option<&str>) -> Value {
-    if let Some(name) = viewing { app.hub.send(Routed::Seen(name.to_string())).expect("the hub runs") }
+pub(super) fn statuses(app: &App, viewing: &[&str]) -> Value {
+    for name in viewing { app.hub.send(Routed::Seen(name.to_string())).expect("the hub runs") }
     let mut all = match app.ask(Routed::Statuses) { Value::Object(busy) => busy, _ => Default::default() };
     let names = std::fs::read_dir(&app.root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n));
-    for name in names.filter(|n| Some(n.as_str()) != viewing).collect::<Vec<_>>() {
-        if all.contains_key(&name) { continue }
+    for name in names.filter(|n| !viewing.contains(&n.as_str())).collect::<Vec<_>>() {
         let Ok(seen) = settings::read::<crate::hub::Seen>(&app.seen_path(&name)) else {
-            app.hub.send(Routed::Seen(name)).expect("the hub runs");
+            app.hub.send(Routed::Seen(name)).expect("the hub runs"); // working too: what it does from now on shows
             continue;
         };
+        if all.contains_key(&name) || unreadable(app, &name) { continue }
         let status = catch_unwind(AssertUnwindSafe(|| {
             if crate::hub::failed_at(app, &name).is_some_and(|at| at > seen.at) { Some("failed") }
             else if app.session(&name).count("messages") > seen.messages { Some("unseen") }
             else { None }
-        })).unwrap_or(None); // one whose files can't be read the listing shows as broken
-        if let Some(status) = status { all.insert(name, status.into()); }
+        }));
+        match status {
+            Ok(Some(status)) => drop(all.insert(name, status.into())),
+            Ok(None) => {}
+            Err(_) => drop(UNREADABLE.lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), log_stamp(app, &name))),
+        }
     }
     Value::Object(all)
+}
+
+/// The sessions whose log statuses couldn't read (the listing shows each as broken), by name, with the
+/// log as it was then: not read again, nor its panic printed every few seconds, until it changes.
+static UNREADABLE: std::sync::Mutex<BTreeMap<String, (u64, Option<std::time::SystemTime>)>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn log_stamp(app: &App, name: &str) -> (u64, Option<std::time::SystemTime>) {
+    let meta = std::fs::metadata(app.root.join(name).join("messages.jsonl")).ok();
+    (meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()))
+}
+
+fn unreadable(app: &App, name: &str) -> bool {
+    let mut known = UNREADABLE.lock().unwrap_or_else(|e| e.into_inner());
+    match known.get(name) {
+        Some(stamp) if *stamp == log_stamp(app, name) => true,
+        Some(_) => { known.remove(name); false }
+        None => false,
+    }
 }
 
 fn sessions(app: &App) -> Value {

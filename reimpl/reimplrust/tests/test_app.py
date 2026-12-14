@@ -73,7 +73,7 @@ APP = Path(os.environ.get('CONNECTOME_WEB') or HERE.parent / 'target' / 'release
 WINDOW = 8000
 JOBS = 658   # the tokens the job tools' definitions add to every request, which the windows below were sized without
 LIFTED = 4300 + JOBS   # lifted's window: without lifting, its context stops fitting by the 31st turn
-seen = {'folds': {}, 'costs': {}, 'prompts': {}, 'calls': [], 'forming': False, 'prefills': 0, 'prefilled': [], 'failed': [], 'model': None, 'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0, 'problems': [], 'key': None, 'thought': 0, 'results': [], 'tool memories': 0, 'events': [], 'asked': [], 'limit': None, 'requests': [], 'retries': [], 'running': [], 'cut': [], 'planned': {}, 'passbacks': 0, 'forgetful': False, 'long-winded': False, 'memory max': [], 'heads': []}
+seen = {'folds': {}, 'costs': {}, 'prompts': {}, 'calls': [], 'forming': False, 'prefills': 0, 'prefilled': [], 'failed': [], 'model': None, 'chat': 0, 'memory': 0, 'bytes': 0, 'largest': 0, 'problems': [], 'key': None, 'thought': 0, 'results': [], 'tool memories': 0, 'events': [], 'asked': [], 'limit': None, 'requests': [], 'retries': [], 'running': [], 'cut': [], 'planned': {}, 'passbacks': 0, 'forgetful': False, 'long-winded': False, 'memory max': [], 'heads': [], 'statuses': []}
 PONDERED = 'I weighed what this stretch should keep. '   # what a memory's summarizer thinks first: never sent again
 CIRCLE = ''.join(chr(0x4E00 + i * 7919 % 20000) for i in range(500))   # 1.5 KB of 500 distinct three-byte characters, so the stretch a loop is checked by starts inside one
 
@@ -517,6 +517,10 @@ def say(port, name, text, answers=None) -> tuple[str, str, list[float]]:
         time.sleep(0.05)
     else:
         raise SystemExit(f'{name}: its turn is done, and its status is still {status}')
+    if status is not None:   # green or red until the user looks at it, and then as it is
+        seen['statuses'].append(status)
+        if (looked := call(port, '/api/status', {'viewing': name}).get(name)) in ('unseen', 'failed'):   # looking clears them; a companion may be at work again
+            raise SystemExit(f'{name}: {status} until it was looked at, and after, {looked}')
     if (ks := [m['k'] for m in remembered if m['stage'] == 'prefill']) and (ks[0] != 1 or ks != sorted(ks)):   # the job's memories, counted from its first
         raise SystemExit(f'{name}: a job\'s memories were numbered {ks}')
     if end.get('end', 'never ended') is not None:
@@ -1044,6 +1048,8 @@ def tooled(tls, ca, baseline) -> str:
         heard, took = stopped('call ' + json.dumps([['add', {'a': 1, 'b': 1}], ['add', {'a': 2, 'b': 2}]]), lambda e: 'approve' in e)   # calls waiting or yet to run don't
         if [(b['content'], b.get('isError')) for b in last()['content']] != [('Stopped by the user.', True)] * 2 or {'end': 'Stopped by the user.'} not in heard:
             raise SystemExit(f'calls stopped while one waited for an answer: {last()["content"]}')
+        if (status := call(port, '/api/status', {}).get('halt')) == 'failed':   # a stop isn't a failure: the sidebar shows what it said, not red
+            raise SystemExit(f'a turn the user stopped shows as {status}')
         try:
             call(port, '/api/s/halt/stop', {})
             raise SystemExit('a session no turn runs in took a stop')
@@ -2008,6 +2014,8 @@ def chatted(turns, tls, ca, baseline) -> str:
         except urllib.error.HTTPError as refused:
             if 'cut short' not in json.loads(refused.read())['error'] or [d for d in os.listdir(root) if d.startswith(('halfway', '.import'))]:
                 raise SystemExit(f'a session file cut short was refused so: {os.listdir(root)}')
+        if 'unseen' not in seen['statuses'] or 'failed' not in seen['statuses']:   # its sessions, made through the page, are seen as made: a turn of theirs shows
+            raise SystemExit(f'the sidebar showed no turn done or failed unseen: {seen["statuses"]}')
         return (f'main: {state["messages"]} messages, layers {state["layers"]}, context {state["armed"]:.0f}/{WINDOW} tokens, multiplier {state["multiplier"]:.3f}; '
                 f'branch: {forked["messages"]} messages, layers {forked["layers"]}; app peak memory {peak_kb(app.pid)} KB')
     finally:

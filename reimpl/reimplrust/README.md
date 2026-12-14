@@ -244,12 +244,13 @@ outside the harness none.
 Each session's name in the sidebar, in Recent and in its workspace's group, says what it's doing:
 the context bar's blue while it works (a turn, the memories after it, or turns waiting for it),
 amber while it waits for you (a call to approve, or questions to answer); once it's settled, red if
-its last turn failed (after its retries, or the server stopped in it) since you last looked at it,
+its last turn failed (after its retries, or the server stopped in it: as far as you can tell, when it
+started again; a turn you stop isn't a failure) since you last looked at it,
 green if its log grew since then, and as it is otherwise. Looking at it is having it open in a tab
-you can see: `ROOT/NAME/seen.json` keeps how many messages it had then, and when (`{messages, at}`,
+you can see, until you open another or the tab is hidden: `ROOT/.seen/NAME.json` keeps how many messages it had then, and when (`{messages, at}`,
 in milliseconds since 1970), so every page, on any device, shares it, and a restart keeps it; a
 new session's is made with it, and one without one (each, the first time) is taken as seen as it is. The page asks `POST
-/api/status` (`{viewing}`, the session it shows) every 3 s while its tab is visible, at once when
+/api/status` (`{viewing, left}`, the session it shows and one it just left) every 3 s while its tab is visible, at once when
 it's shown again, and as it opens another session: `working` and `asking` the hub answers from what
 it holds; `failed` and `unseen` come from each session's files, a few small reads.
 

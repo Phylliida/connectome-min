@@ -7,7 +7,7 @@
 use crate::{api::Shown, boards, schedules::{self, Schedules}, claude::Limits, channels::{self, Post, Posted}, companion::Heard, costs::{Fold, Spent}, llm::Piece, settings::{self, Formed, SessionSettings, Settings}, work::{work, Memory, DENIED, STOPPED}, App};
 use connectome::json::Value;
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, sync::mpsc::{channel, Receiver, RecvTimeoutError, SendError, Sender}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, panic::{catch_unwind, AssertUnwindSafe}, sync::mpsc::{channel, Receiver, RecvTimeoutError, SendError, Sender}, time::Duration};
 
 /// What the hub is told: a message about a session; a change to settings.json, answered with the
 /// settings it leaves; Auto turned on or off for a session and its partner, answered with whether
@@ -185,6 +185,7 @@ pub enum Event {
 }
 
 pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
+    STARTED.get_or_init(crate::activity::ping_time);
     let (mut sessions, mut watching): (HashMap<String, Live>, Watching) = (HashMap::new(), HashMap::new());
     // the boards as they are now: a change from here on is news
     let mut seen: HashMap<String, boards::Seen> = boards::listing(app).as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).map(|b| (b.to_string(), boards::seen(app, b))).collect();
@@ -226,10 +227,13 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
             Routed::Sandbox(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.sandbox(&v)))),
             Routed::Search(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.searching(&v)))),
             Routed::Linked(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.linking(&v)))),
-            Routed::Seen(name) => { // the user has seen the session as it is now (seen.json), unless it isn't one
+            Routed::Seen(name) => { // the user has seen the session as it is now (ROOT/.seen/NAME.json), unless it isn't one
                 if crate::api::named(&name) && app.root.join(&name).is_dir() {
-                    let seen = Seen { messages: app.session(&name).count("messages"), at: crate::activity::ping_time() };
-                    if let Err(why) = settings::write(&app.seen_path(&name), &seen) { eprintln!("{why}") }
+                    // one whose log can't be read is seen as empty: the listing shows it as broken
+                    let messages = catch_unwind(AssertUnwindSafe(|| app.session(&name).count("messages"))).unwrap_or(0);
+                    let seen = Seen { messages, at: crate::activity::ping_time() };
+                    let made = std::fs::create_dir_all(app.root.join(".seen")).map_err(|e| e.to_string());
+                    if let Err(why) = made.and_then(|()| settings::write(&app.seen_path(&name), &seen)) { eprintln!("{why}") }
                 }
             }
             Routed::Draft(name, text, reply) => drop(reply.send(settings::write(&app.draft_path(&name), &text))),
@@ -378,14 +382,23 @@ enum LastTurn { Running, Ended { error: Option<String> } }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Seen { pub messages: u64, pub at: u64 }
 
-/// When session `name`'s last turn failed (it ended with an error, after its retries, or the server
-/// stopped in it), in milliseconds since 1970, as its turn_status.json says; None if it didn't.
+/// When this server started, in milliseconds since 1970: a turn that was running when the one before it
+/// stopped failed then, as far as the user can tell.
+pub static STARTED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// When session `name`'s last turn failed, in milliseconds since 1970, as its turn_status.json says:
+/// it ended with an error, after its retries (its file's time), or the server stopped in it (when this
+/// server started); None if it didn't, or the user stopped it.
 pub fn failed_at(app: &App, name: &str) -> Option<u64> {
     let path = app.turn_status_path(name);
-    let last: LastTurn = settings::read(&path).ok()?;
-    last.error_when_idle()?;
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-    modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+    match settings::read(&path).ok()? {
+        LastTurn::Running => STARTED.get().copied(),
+        LastTurn::Ended { error: Some(why) } if why != STOPPED => {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+            modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+        }
+        LastTurn::Ended { .. } => None,
+    }
 }
 
 impl LastTurn {
