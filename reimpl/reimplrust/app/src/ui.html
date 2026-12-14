@@ -1262,7 +1262,7 @@ const ready = (p) => p.key || p.command || p.chatgpt?.connected;
 function Settings() {
   const open = page.settings, keyless = !page.providers.some(ready);
   const tab = (name, title) => html`<button type="button" id=${name + '-tab'} class=${open.tab === name ? 'on' : ''} onClick=${() => { open.tab = name; if (name === 'usage') loadUsage(); draw(); }}>${title}</button>`;
-  return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.settings = null; draw(); }}>
+  return html`<dialog id="settings" ref=${(d) => d && !d.open && d.showModal()} onMouseDown=${outside} onClose=${() => { page.settings = null; draw(); }}>
     <div class="tabs">${tab('providers', 'Providers')}${tab('presets', 'Presets')}${tab('transcription', 'Transcription')}${tab('sandbox', 'Sandbox')}${tab('search', 'Search')}${tab('usage', 'Usage')}</div>
     ${open.tab === 'usage' ? html`<${UsagePanel} dashboard />` : open.tab === 'presets' ? html`<${Presets} />` : open.tab === 'transcription' ? html`<${Transcription} />` : open.tab === 'sandbox' ? html`<${SandboxFolders} />` : open.tab === 'search' ? html`<${Search} />` : html`
       ${keyless && html`<small>Connect a ChatGPT account or add an API provider.</small>`}
@@ -2027,7 +2027,7 @@ function Calendar() {
   };
   const shade = shading(days);
   const chosen = c.day && days.get(c.day), resting = c.day && c.other?.get(c.day), start = c.day && new Date(c.day + 'T00:00').getTime(), length = c.day && nextDay(start) - start;
-  return html`<dialog id="calendar" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.calendar = null; draw(); }}>
+  return html`<dialog id="calendar" ref=${(d) => d && !d.open && d.showModal()} onMouseDown=${outside} onClose=${() => { page.calendar = null; draw(); }}>
     <div class="month"><button type="button" onClick=${() => move(-1)}>‹</button>
       <b>${month.toLocaleDateString([], { month: 'long', year: 'numeric' })}</b>
       <button type="button" onClick=${() => move(1)}>›</button></div>
@@ -2061,8 +2061,17 @@ const dollars = (used) => !used ? 'none yet' : used.cost == null ? 'not reported
 
 // Local ChatGPT credit estimates by calling session and connection.
 const planUsage = { data: null, range: 'week', pending: false };
+// a press on a dialog's backdrop, outside its box, closes it (Settings, the calendar): the dialog itself is the
+// target only there, as its content fills its box; a press that starts inside and drags out doesn't count
+const outside = (e) => {
+  if (e.target !== e.currentTarget) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close();
+};
 const activePlan = () => page.providers.find(p => p.name === state?.settings?.provider && p.chatgpt);
-const showingUsage = () => page.settings?.tab === 'usage' || activePlan() || state?.spent?.search;
+// a Claude Code session's plan is Claude's: its panel shows no ChatGPT usage, though its searches count there (Settings' Usage)
+const claudeCode = () => page.providers.some(p => p.name === state?.settings?.provider && p.command);
+const showingUsage = () => page.settings?.tab === 'usage' || activePlan() || (state?.spent?.search && !claudeCode());
 
 async function loadUsage() {
   const u = planUsage;
@@ -2099,7 +2108,7 @@ function UsageRange() {
 }
 function UsagePanel({dashboard = false}) {
   const u = planUsage, data = u.data, plan = activePlan();
-  if (!dashboard && !plan && !state?.spent?.search) return null;
+  if (!dashboard && !plan && (!state?.spent?.search || claudeCode())) return null;
   const groups = new Map(Object.entries(data?.accounts ?? {}));
   const used = new Set();
   for (const row of data?.sessions ?? []) {
