@@ -57,7 +57,7 @@ impl Host for Remembering<'_, '_> {
                     Ok(Streamed::ContentBlockDelta { delta: Delta::Text { text }, .. }) => progress.piece(&Piece::Text(text)),
                     _ => {} // its message's start and end, and its blocks' (the whole message comes after them)
                 },
-                Ok(Said::Assistant { message, parent_tool_use_id: None }) => {
+                Ok(Said::Assistant { message, parent_tool_use_id: None, .. }) => {
                     written.extend(message.content.arr().iter().filter(|b| b.kind() == "text").cloned()); // its reasoning stays out
                 }
                 Ok(Said::ControlRequest { request_id, .. }) => { // it has no tools, so nothing to ask about

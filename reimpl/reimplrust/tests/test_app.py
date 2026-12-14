@@ -2463,6 +2463,21 @@ def clauded(tls, ca) -> str:
         say(port, 'cc', 'call Write', {'Write': 'deny'})
         if log()[-2] != ('user', [{'type': 'tool_result', 'toolUseId': 'toolu_1', 'content': "the user didn't allow this call", 'isError': True}]):
             raise SystemExit(f'the denied call was logged as {log()[-2]}')
+        raw = [json.loads(line) for line in Path(root, 'cc', 'messages.jsonl').read_text().splitlines()]   # each message keeps where Claude Code's conversation has it
+        if not all(m.get('source') for m in raw if m['participant'] == 'assistant' or m['content'][0]['type'] == 'tool_result'):   # a turn's first message is logged before Claude Code starts: it's found in Claude Code's file
+            raise SystemExit(f'the log keeps Claude Code\'s entries {[m.get("source") for m in raw]}')
+        call(port, '/api/s/cc/fork', {'at': 3, 'name': 'cc-fork'})   # forked at the reply that called Write: Claude Code's conversation forks there
+        if (forked := call(port, '/api/s/cc-fork')['settings']).get('claude_fork') != {'session': session, 'at': raw[3]['source']} or forked.get('claude_session'):
+            raise SystemExit(f'a Claude Code session forked at {raw[3]} keeps {forked.get("claude_fork")}, {forked.get("claude_session")}')
+        if say(port, 'cc-fork', 'hello again')[0] != 'You said: hello again' or runs()[-1]['args'][-5:] != ['--resume', session, '--resume-session-at', raw[3]['source'], '--fork-session']:
+            raise SystemExit(f'the fork\'s first turn ran Claude Code as {runs()[-1]["args"]}')
+        own = call(port, '/api/s/cc-fork')['settings']
+        if not own.get('claude_session') or own['claude_session'] == session or 'claude_fork' in own:
+            raise SystemExit(f'the fork keeps {own.get("claude_session")}, {own.get("claude_fork")}, after its first turn')
+        say(port, 'cc-fork', 'and again')
+        say(port, 'cc', 'the parent goes on')
+        if runs()[-2]['args'][-2:] != ['--resume', own['claude_session']] or runs()[-1]['args'][-2:] != ['--resume', session]:
+            raise SystemExit(f'the fork then ran as {runs()[-2]["args"][-2:]}, its parent as {runs()[-1]["args"][-2:]}')
         say(port, 'cc', 'call Edit', {'Edit': 'always'})
         asked = len(seen['asked'])
         if say(port, 'cc', 'call Edit')[0] != 'Calling.It ran.' or seen['asked'][asked:] or call(port, '/api/s/cc')['tools'] != ['Bash', 'Write', 'Edit']:   # the tools fake_claude says it has, then the one allowed

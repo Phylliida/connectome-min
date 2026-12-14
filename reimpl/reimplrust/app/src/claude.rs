@@ -85,10 +85,10 @@ pub fn command(app: &App, name: &str) -> Result<Option<Vec<String>>, String> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Said {
-    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String, #[serde(default)] tools: Vec<String>, #[serde(default)] tasks: Vec<Value> },
+    System { #[serde(default)] subtype: String, #[serde(default)] claude_code_version: String, #[serde(default)] tools: Vec<String>, #[serde(default)] tasks: Vec<Value>, #[serde(default)] session_id: String },
     StreamEvent { event: Value, parent_tool_use_id: Option<String> },
-    Assistant { message: Message, parent_tool_use_id: Option<String> },
-    User { message: Message, parent_tool_use_id: Option<String>, #[serde(default, rename = "isReplay")] is_replay: bool },
+    Assistant { message: Message, parent_tool_use_id: Option<String>, #[serde(default)] uuid: Option<String> },
+    User { message: Message, parent_tool_use_id: Option<String>, #[serde(default, rename = "isReplay")] is_replay: bool, #[serde(default)] uuid: Option<String> },
     ControlRequest { request_id: String, request: Value },
     RateLimitEvent { rate_limit_info: RateLimitInfo },
     Result { #[serde(default)] subtype: String, #[serde(default)] is_error: bool, result: Option<String>, stop_reason: Option<String>, total_cost_usd: Option<f64>, #[serde(default)] usage: Used },
@@ -147,9 +147,12 @@ impl Worker<'_> {
         let own = self.app.profile(self.name)?;
         let boards = boards::of(self.app, &own);
         // 1) Claude Code, as the provider's command runs it
-        let (id, resuming) = match &own.claude_session {
-            Some(id) => (id.clone(), true),
-            None => (new_uuid(), false),
+        // its own session; or a fork's first turn, which resumes its parent's where it was forked, as a session
+        // of its own (Claude Code says which as it starts: init); or a new one
+        let (mut id, resuming) = match (&own.claude_session, &own.claude_fork) {
+            (Some(id), _) => (id.clone(), true),
+            (None, Some(fork)) => (fork.session.clone(), false),
+            (None, None) => (new_uuid(), false),
         };
         let mut args: Vec<String> = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--replay-user-messages", "--permission-prompt-tool", "stdio", "--setting-sources", "", "--settings", SETTINGS, "--strict-mcp-config"].map(String::from).into();
@@ -167,7 +170,10 @@ impl Worker<'_> {
         if !system.is_empty() {
             args.extend(["--append-system-prompt".into(), system.join("\n\n")]);
         }
-        args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]);
+        match (&own.claude_session, &own.claude_fork) {
+            (None, Some(fork)) => args.extend(["--resume".into(), fork.session.clone(), "--resume-session-at".into(), fork.at.clone(), "--fork-session".into()]),
+            _ => args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]),
+        }
         // its requests name the session, so the gateway folds them (claude_fold.rs); its own compaction off
         let headers = format!("x-connectome: 1\nx-connectome-session: {}", self.name);
         // a request the gateway holds while memories form (claude_fold.rs) waits for them: an hour, not Claude Code's 10 minutes;
@@ -247,10 +253,18 @@ impl Worker<'_> {
             };
             match said {
                 Said::System { subtype, tasks, .. } if subtype == "background_tasks_changed" => background = tasks.len(),
-                Said::System { subtype, claude_code_version, tools, .. } if subtype == "init" => {
+                Said::System { subtype, claude_code_version, tools, session_id, .. } if subtype == "init" => {
                     version = claude_code_version;
-                    // Claude Code has started the session: later turns resume it; and the tools it has, which the page offers to allow
+                    // Claude Code has started the session: later turns resume it (a fork's, the one it made: --fork-session);
+                    // and the tools it has, which the page offers to allow
                     let mut kept = obj! {};
+                    if own.claude_session.is_none() && own.claude_fork.is_some() {
+                        if session_id.is_empty() || Some(&session_id) == own.claude_fork.as_ref().map(|f| &f.session) {
+                            break Err(format!("Claude Code {version} didn't fork its parent's session (--fork-session)"));
+                        }
+                        id = session_id;
+                        kept["claude_fork"] = Value::Null;
+                    }
                     if !resuming { kept["claude_session"] = id.as_str().into() }
                     if tools != own.claude_tools { kept["claude_tools"] = tools.into() }
                     if kept.as_object().is_some_and(|k| !k.is_empty()) && let Err(e) = self.app.ask_session(self.name, |answer| Msg::Tune(kept, answer)) {
@@ -270,26 +284,27 @@ impl Worker<'_> {
                     }
                     Err(_) => {} // an event the stream's types don't cover passes
                 },
-                Said::Assistant { message, parent_tool_use_id: None } => {
+                Said::Assistant { message, parent_tool_use_id: None, uuid } => {
                     if reply.id != message.id { self.log_reply(&mut reply) }
                     reply.id = message.id;
                     reply.blocks.extend(message.content.arr().iter().cloned());
+                    reply.entry = uuid;
                 }
-                Said::User { parent_tool_use_id: None, is_replay: true, .. } => {
+                Said::User { parent_tool_use_id: None, is_replay: true, uuid, .. } => {
                     // Claude Code takes in what it was told: the log has it here, where Claude Code's conversation does
                     self.log_reply(&mut reply);
                     if let Some(taken) = told.pop_front() && !taken.logged {
-                        append(&self.s, &taken.message, &own.config);
+                        append(&self.s, &entered(taken.message, uuid), &own.config);
                         self.logged();
                         if let Some(job) = taken.job { self.tell(Msg::Taken(job)) }
                     }
                 }
-                Said::User { message, parent_tool_use_id: None, .. } => {
+                Said::User { message, parent_tool_use_id: None, uuid, .. } => {
                     self.log_reply(&mut reply);
                     let results: Vec<Value> = message.content.arr().iter().filter(|b| b.kind() == "tool_result").map(logged_result).collect();
                     if results.is_empty() { continue }
                     for result in &results { self.event(Event::Result(brief(result.clone()))) }
-                    append(&self.s, &obj! {"participant" => "user", "content" => results}, &own.config);
+                    append(&self.s, &entered(obj! {"participant" => "user", "content" => results}, uuid), &own.config);
                     self.logged();
                     if !boards.is_empty() { // what its calls changed on its boards is its doing
                         self.app.hub.send(Routed::Stepped(self.name.into())).expect("the hub runs");
@@ -423,7 +438,7 @@ impl Worker<'_> {
     fn log_reply(&self, reply: &mut Reply) {
         if reply.blocks.is_empty() { return }
         let Ok(own) = self.app.profile(self.name) else { return };
-        append(&self.s, &obj! {"participant" => "assistant", "content" => std::mem::take(&mut reply.blocks)}, &own.config);
+        append(&self.s, &entered(obj! {"participant" => "assistant", "content" => std::mem::take(&mut reply.blocks)}, reply.entry.take()), &own.config);
         self.logged();
     }
 
@@ -467,7 +482,15 @@ pub fn told_line(message: &Value) -> Value {
 /// asks about, or a call's result, comes before the reply's later blocks, which then join the log
 /// after it, as a message of their own.
 #[derive(Default)]
-struct Reply { id: String, blocks: Vec<Value> }
+struct Reply { id: String, blocks: Vec<Value>, entry: Option<String> }
+
+/// A message as the log keeps it, with the entry of Claude Code's conversation it ends at (a uuid), if
+/// Claude Code said it, as its `source` (the library's: where a message came from, given as its id), so
+/// a fork can start there (fork_point).
+fn entered(mut message: Value, entry: Option<String>) -> Value {
+    if let Some(entry) = entry { message["id"] = entry.into() }
+    message
+}
 
 /// A piece for the pages from an event of the reply's stream.
 fn piece(event: Streamed) -> Option<Piece> {
@@ -530,6 +553,68 @@ fn kill(child: &mut Child) {
     unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Where a fork of Claude Code session `own` at its log's message `at` starts in its conversation: the
+/// entry of Claude Code's that the message ends at (ClaudeFork); None if it has no conversation yet (a
+/// fork that hasn't run yet has its parent's). A
+/// message logged since forks could be made says its entry (its source: entered); an older one is found
+/// in the conversation's file (~/.claude/projects/*/SESSION.jsonl) by its last block: a call or a
+/// result by its call's id, reasoning by its signature, text as the same text's nth time in the log.
+pub fn fork_point(own: &crate::settings::SessionSettings, s: &connectome::store::Session, at: u64) -> Result<Option<crate::settings::ClaudeFork>, String> {
+    // a fork that hasn't run yet has its parent's conversation, which its log's messages share
+    let Some(session) = own.claude_session.clone().or_else(|| own.claude_fork.as_ref().map(|f| f.session.clone())) else { return Ok(None) };
+    let message = s.read("messages", at);
+    if let Some(entry) = message["source"].as_str().filter(|&s| s != crate::share::SOURCE) {
+        return Ok(Some(crate::settings::ClaudeFork { session, at: entry.into() }));
+    }
+    let cant = |why: &str| format!("can't find message {at} in Claude Code's conversation {session}: {why}; fork at another message");
+    let key = block_key(&message).ok_or_else(|| cant("it has nothing to find it by"))?;
+    // the same key's nth time: in the log up to the message, then among the conversation's entries
+    let nth = (0..at).filter(|&i| block_key(&s.read("messages", i)).as_ref() == Some(&key)).count();
+    let home = std::env::var_os("HOME").ok_or_else(|| cant("no HOME"))?;
+    let projects = Path::new(&home).join(".claude/projects");
+    let file = std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|d| d.path().join(format!("{session}.jsonl"))).find(|f| f.is_file())
+        .ok_or_else(|| cant(&format!("its file isn't in {}", projects.display())))?;
+    let text = std::fs::read_to_string(&file).map_err(|e| cant(&e.to_string()))?;
+    let entries = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| matches!(e["type"].as_str(), Some("user" | "assistant")) && e["isSidechain"] != true && e["isMeta"] != true);
+    let found = entries.filter(|e| entry_key(e).as_ref() == Some(&key)).nth(nth);
+    let entry = found.and_then(|e| e["uuid"].as_str().map(str::to_string)).ok_or_else(|| cant("it isn't there"))?;
+    Ok(Some(crate::settings::ClaudeFork { session, at: entry }))
+}
+
+/// What finds a logged message in Claude Code's conversation: its last block's call id (a call's or a
+/// result's), its reasoning's signature, or its text, by who said it (the assistant, or anyone else,
+/// whom Claude Code took in as the user).
+fn block_key(message: &Value) -> Option<(bool, String)> {
+    let (assistant, content) = (message["participant"] == "assistant", message["content"].arr());
+    if !assistant && content.iter().all(|b| b.kind() == "text") { return Some((false, told(content))) }
+    Some((assistant, key_of(content.last()?, |b| b["toolUseId"].as_str())?))
+}
+
+/// What the user (or anyone else) told Claude Code: its texts, as one.
+fn told(content: &[Value]) -> String { format!("text:{}", content.iter().filter_map(|b| b["text"].as_str()).collect::<String>()) }
+
+/// The same of an entry of Claude Code's conversation: an assistant's holds one block; a user's, a
+/// result or what it was told (text, or text blocks).
+fn entry_key(entry: &Value) -> Option<(bool, String)> {
+    let assistant = entry["type"] == "assistant";
+    let content = &entry["message"]["content"];
+    if let Some(text) = content.as_str() { return Some((assistant, format!("text:{text}"))) }
+    if !assistant && content.arr().iter().all(|b| b.kind() == "text") { return Some((false, told(content.arr()))) }
+    Some((assistant, key_of(content.arr().last()?, |b| b["tool_use_id"].as_str())?))
+}
+
+/// A block's key: a call's or a result's call id, reasoning's signature, or text.
+fn key_of<'a>(b: &'a Value, result_id: impl Fn(&'a Value) -> Option<&'a str>) -> Option<String> {
+    match b.kind() {
+        "tool_use" => b["id"].as_str().map(|id| format!("call:{id}")),
+        "tool_result" => result_id(b).map(|id| format!("result:{id}")),
+        "thinking" => b["signature"].as_str().filter(|s| !s.is_empty()).map(|s| format!("thinking:{s}")),
+        "text" => b["text"].as_str().map(|t| format!("text:{t}")),
+        _ => None,
+    }
 }
 
 /// A random UUID (version 4), a new Claude Code session's id: from the standard library's hasher

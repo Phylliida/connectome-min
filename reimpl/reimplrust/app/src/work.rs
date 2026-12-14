@@ -376,18 +376,20 @@ pub fn overhead(system: Option<&str>, definitions: &Option<Value>) -> f64 {
 /// Session `name` forked at message `at` as `fork`, at once, even while a turn runs in it: a fork reads
 /// only what its parent's logs held at its message and before (store's fork), which a turn only appends
 /// to, as the page's reads of a running session do; a call it shares without a result gets one as its
-/// first turn starts (mend). Its parent's prompt, which its requests carry (context.rs), is the one as
+/// first turn starts (mend); a Claude Code session's fork resumes its parent's conversation there, as a
+/// conversation of its own (claude.rs), and Claude Code gives a call it shares without a result one. Its parent's prompt, which its requests carry (context.rs), is the one as
 /// it was forked, and its settings its parent's, but with no companion, channel or board of its own.
 pub fn fork(app: &App, name: &str, at: u64, fork: &str) -> Result<(), String> {
+    let (parent, own) = (app.session(name), app.profile(name)?);
+    // a Claude Code session's fork starts from its conversation where the message is (claude::fork_point)
+    let claude_fork = if claude::command(app, name)?.is_some() { claude::fork_point(&own, &parent, at)? } else { None };
     let path = app.root.join(fork); // claimed here, as the fork is made
     std::fs::create_dir(&path).map_err(|e| format!("can't fork {name} as {fork}: {e}"))?;
-    let parent = app.session(name);
     let child = Session::fork(&parent, at, path);
     if let Some(prompt) = parent.last("prompt") {
         child.append("prompt", prompt);
     }
-    let own = app.profile(name)?;
-    settings::write(&app.profile_path(fork), &SessionSettings { companion: None, accompanies: None, auto: false, channels: Default::default(), boards: Default::default(), ..own })
+    settings::write(&app.profile_path(fork), &SessionSettings { companion: None, accompanies: None, auto: false, channels: Default::default(), boards: Default::default(), claude_session: None, claude_fork, ..own })
 }
 
 /// A session's thread, which does its `jobs` (Worker), and first those a turn took from them but left

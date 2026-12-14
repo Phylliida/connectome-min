@@ -263,9 +263,6 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
         }
         ("GET", ["layer", n]) => send_all(stream, listing(&s, &format!("layer{n}"), u64::MAX, query).1),
         ("POST", ["fork"]) => {
-            if claude::command(app, name)?.is_some() { // its fork would resume the same conversation, carrying on both
-                return Err(format!("{name} is a Claude Code session, which can't fork yet"));
-            }
             let at = body["at"].as_f64().ok_or("fork at which message?")? as u64;
             let fork = body["name"].as_str().filter(|f| named(f)).ok_or("a fork's name")?;
             if at >= s.count("messages") {

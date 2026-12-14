@@ -226,8 +226,15 @@ pub struct SessionSettings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub channels: BTreeMap<String, Membership>, // the channels it's in, by name (channels.rs)
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub boards: BTreeSet<String>,  // the boards it's on (boards.rs), which take a workspace, and not being a companion
     #[serde(default, skip_serializing_if = "Option::is_none")] pub claude_session: Option<String>, // on a Claude Code provider, the session Claude Code keeps, once started (claude.rs)
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub claude_fork: Option<ClaudeFork>, // a fork's, until its first turn: where in its parent's conversation it starts (claude.rs)
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub claude_tools: Vec<String>, // the tools Claude Code said it has as its last run started, which the page offers to allow (claude::offered)
 }
+
+/// Where a fork of a Claude Code session starts: its parent's Claude Code session, and the entry of its
+/// conversation (a uuid of Claude Code's) the fork keeps up to; its first turn resumes it there as a
+/// session of its own (--fork-session), which it then keeps (claude_session).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct ClaudeFork { pub session: String, pub at: String }
 
 /// What a session's logs have done that some settings must then stay for: whether a chunk has closed
 /// (the head is then what came before it), and whether memories have merged.

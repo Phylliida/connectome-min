@@ -26,6 +26,9 @@ step it's on (a call's result), or as a turn of its own once the turn's reply is
   tools the server listed;
 - anything else: 'You said: …'.
 
+It says each message's entry in its conversation (uuid), as Claude Code does; with --fork-session (and
+--resume-session-at) it starts a session of its own, a new id, and resumes nothing more.
+
 Run with --converse, it is Claude Code as the gateway sees it instead: it keeps its conversation
 (claude-conversation-SESSION.json in its working directory, which a resumed run reads again) and
 sends all of it with each request to its ANTHROPIC_BASE_URL, a reply each, as Claude Code does: its
@@ -62,9 +65,15 @@ import urllib.request
 args = sys.argv[1:]
 remembering, conversing = '--no-session-persistence' in args, '--converse' in args
 session = 'memory' if remembering else args[args.index('--session-id') + 1] if '--session-id' in args else args[args.index('--resume') + 1]
+if '--fork-session' in args:   # resumed where --resume-session-at says, as a session of its own
+    import uuid
+    session = str(uuid.uuid4())
 
 
 def say(line):
+    if line.get('type') in ('user', 'assistant') and 'uuid' not in line:   # each entry of its conversation has one, as Claude Code's do
+        import uuid
+        line = {**line, 'uuid': str(uuid.uuid4())}
     print(json.dumps(line), flush=True)
 
 
