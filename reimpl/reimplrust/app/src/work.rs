@@ -382,7 +382,10 @@ pub fn overhead(system: Option<&str>, definitions: &Option<Value>) -> f64 {
 pub fn fork(app: &App, name: &str, at: u64, fork: &str) -> Result<(), String> {
     let (parent, own) = (app.session(name), app.profile(name)?);
     // a Claude Code session's fork starts from its conversation where the message is (claude::fork_point)
-    let claude_fork = if claude::command(app, name)?.is_some() { claude::fork_point(&own, &parent, at)? } else { None };
+    let claude_fork = match claude::command(app, name)? {
+        Some(_) => Some(claude::fork_point(&own, &parent, at)?.ok_or_else(|| format!("{name} hasn't started Claude Code yet, which a fork resumes: fork it once its first turn has begun"))?),
+        None => None,
+    };
     let path = app.root.join(fork); // claimed here, as the fork is made
     std::fs::create_dir(&path).map_err(|e| format!("can't fork {name} as {fork}: {e}"))?;
     let child = Session::fork(&parent, at, path);

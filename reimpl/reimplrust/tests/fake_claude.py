@@ -70,10 +70,41 @@ if '--fork-session' in args:   # resumed where --resume-session-at says, as a se
     session = str(uuid.uuid4())
 
 
+# its conversation's file, as Claude Code keeps it (CLAUDE_CONFIG_DIR/projects/DIR/SESSION.jsonl): each
+# entry it says, chained by parentUuid; a fork's starts with its parent's, up to --resume-session-at
+CONVERSATIONS = os.environ.get('CLAUDE_CONFIG_DIR') and os.path.join(os.environ['CLAUDE_CONFIG_DIR'], 'projects', 'fake')
+chain_end = None
+if CONVERSATIONS and not remembering:
+    os.makedirs(CONVERSATIONS, exist_ok=True)
+    def entries(sid):
+        try:
+            return [json.loads(line) for line in open(os.path.join(CONVERSATIONS, sid + '.jsonl'))]
+        except FileNotFoundError:
+            return []
+    if '--fork-session' in args:
+        kept, at = [], args[args.index('--resume-session-at') + 1]
+        for e in entries(args[args.index('--resume') + 1]):
+            kept.append({**e, 'sessionId': session})
+            if e['uuid'] == at:
+                break
+        else:
+            print(json.dumps({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True, 'result': f'No message found with message.uuid of: {at}'}), flush=True)
+            sys.exit(1)
+        with open(os.path.join(CONVERSATIONS, session + '.jsonl'), 'w') as f:
+            f.writelines(json.dumps(e) + '\n' for e in kept)
+    chain_end = (entries(session) or [{}])[-1].get('uuid')
+
+
 def say(line):
+    global chain_end
     if line.get('type') in ('user', 'assistant') and 'uuid' not in line:   # each entry of its conversation has one, as Claude Code's do
         import uuid
         line = {**line, 'uuid': str(uuid.uuid4())}
+        if CONVERSATIONS and not remembering and line.get('parent_tool_use_id') is None:
+            entry = {'type': line['type'], 'uuid': line['uuid'], 'parentUuid': chain_end, 'sessionId': session, 'message': line['message']}
+            with open(os.path.join(CONVERSATIONS, session + '.jsonl'), 'a') as f:
+                f.write(json.dumps(entry) + '\n')
+            chain_end = line['uuid']
     print(json.dumps(line), flush=True)
 
 

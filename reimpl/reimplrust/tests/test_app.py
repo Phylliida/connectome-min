@@ -2402,13 +2402,15 @@ def clauded(tls, ca) -> str:
     Claude Code's least system prompt and no session kept, its requests through the gateway as they came (the
     session's thread, which would fold them, waits on the run), told the library's request as a transcript
     (calls and results written out), its reasoning left out of the memory. A stopped turn ends at once, its reply as
-    far as it came in the log, and what Claude Code hadn't taken in yet is the next turn. A Claude Code session can't fork, have a companion, or go on without a
-    message. A subagent Claude Code runs in the background keeps the turn, and Claude Code, going till
+    far as it came in the log, and what Claude Code hadn't taken in yet is the next turn. A Claude Code session can't have a companion, or go on without a
+    message; it forks at any message, its fork resuming its conversation there as its own. A subagent Claude Code runs in the background keeps the turn, and Claude Code, going till
     its turn on what the subagent came to has ended."""
     streamed.set()   # the upstream answers at once: this part has its own process, so the gateway part waits as before
     port, root, mock_port, work = free_port(), tempfile.mkdtemp(), free_port(), tempfile.mkdtemp()
     mock = serve(mock_port, tls, Upstream)
+    os.environ['CLAUDE_CONFIG_DIR'] = os.environ['FAKE_CONFIG'] = tempfile.mkdtemp()   # where Claude Code (fake_claude) keeps its conversations, and the app finds them to fork one
     app = launch(root, port, ca, '--upstream', f'https://localhost:{mock_port}')
+    del os.environ['CLAUDE_CONFIG_DIR']
     runs = lambda: [json.loads(line) for line in Path(work, 'claude-runs.jsonl').read_text().splitlines()]
     log = lambda: [(m['participant'], m['content']) for m in call(port, '/api/s/cc/messages')]
 
@@ -2474,6 +2476,12 @@ def clauded(tls, ca) -> str:
         own = call(port, '/api/s/cc-fork')['settings']
         if not own.get('claude_session') or own['claude_session'] == session or 'claude_fork' in own:
             raise SystemExit(f'the fork keeps {own.get("claude_session")}, {own.get("claude_fork")}, after its first turn')
+        call(port, '/api/s/cc/fork', {'at': 2, 'name': 'cc-told'})   # at the turn's first message, logged before Claude Code started: found in its conversation's file
+        file = [json.loads(line) for path in Path(os.environ.get('FAKE_CONFIG', ''), 'projects').glob('*/*.jsonl') if path.stem == session for line in path.read_text().splitlines()]
+        told = next((e['uuid'] for e in file if e['type'] == 'user' and e['message']['content'][0].get('text') == 'call Write'), None)
+        if raw[2].get('source') or not told or call(port, '/api/s/cc-told')['settings'].get('claude_fork') != {'session': session, 'at': told} \
+                or say(port, 'cc-told', 'from the first message')[0] != 'You said: from the first message':
+            raise SystemExit(f'a fork at the turn\'s first message ({raw[2]}) keeps {call(port, "/api/s/cc-told")["settings"].get("claude_fork")}, its entry {told}')
         say(port, 'cc-fork', 'and again')
         say(port, 'cc', 'the parent goes on')
         if runs()[-2]['args'][-2:] != ['--resume', own['claude_session']] or runs()[-1]['args'][-2:] != ['--resume', session]:

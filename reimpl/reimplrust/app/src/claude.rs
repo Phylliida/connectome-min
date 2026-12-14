@@ -149,11 +149,14 @@ impl Worker<'_> {
         // 1) Claude Code, as the provider's command runs it
         // its own session; or a fork's first turn, which resumes its parent's where it was forked, as a session
         // of its own (Claude Code says which as it starts: init); or a new one
-        let (mut id, resuming) = match (&own.claude_session, &own.claude_fork) {
-            (Some(id), _) => (id.clone(), true),
-            (None, Some(fork)) => (fork.session.clone(), false),
+        // (a fork keeps where it starts until its first run's conversation has a message: a run stopped before then
+        // forks again)
+        let (mut id, resuming) = match (&own.claude_fork, &own.claude_session) {
+            (Some(fork), _) => (fork.session.clone(), false),
+            (None, Some(id)) => (id.clone(), true),
             (None, None) => (new_uuid(), false),
         };
+        let mut forking = own.claude_fork.is_some();
         let mut args: Vec<String> = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--replay-user-messages", "--permission-prompt-tool", "stdio", "--setting-sources", "", "--settings", SETTINGS, "--strict-mcp-config"].map(String::from).into();
         // its own tools, this server's (claude_mcp.rs), then the MCP servers of mcp.json
@@ -170,9 +173,9 @@ impl Worker<'_> {
         if !system.is_empty() {
             args.extend(["--append-system-prompt".into(), system.join("\n\n")]);
         }
-        match (&own.claude_session, &own.claude_fork) {
-            (None, Some(fork)) => args.extend(["--resume".into(), fork.session.clone(), "--resume-session-at".into(), fork.at.clone(), "--fork-session".into()]),
-            _ => args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]),
+        match &own.claude_fork {
+            Some(fork) => args.extend(["--resume".into(), fork.session.clone(), "--resume-session-at".into(), fork.at.clone(), "--fork-session".into()]),
+            None => args.extend([if resuming { "--resume" } else { "--session-id" }.into(), id.clone()]),
         }
         // its requests name the session, so the gateway folds them (claude_fold.rs); its own compaction off
         let headers = format!("x-connectome: 1\nx-connectome-session: {}", self.name);
@@ -185,7 +188,7 @@ impl Worker<'_> {
         // 2) what was said, then what Claude Code says, until its result
         let initialize = obj! {"type" => "control_request", "request_id" => "initialize", "request" => obj! {"subtype" => "initialize"}};
         let mut first = told_line(message);
-        if !resuming && self.s.count("messages") > 1 && self.s.read("messages", 0)["source"] == crate::share::SOURCE {
+        if !resuming && !forking && self.s.count("messages") > 1 && self.s.read("messages", 0)["source"] == crate::share::SOURCE { // a fork's conversation has it
             // Native Claude Code starts with an empty transcript. Give it the imported
             // history once, before the live user message; subsequent turns use --resume.
             let mut history = String::from("Conversation imported from ChatGPT (prior messages in order):\n");
@@ -258,12 +261,11 @@ impl Worker<'_> {
                     // Claude Code has started the session: later turns resume it (a fork's, the one it made: --fork-session);
                     // and the tools it has, which the page offers to allow
                     let mut kept = obj! {};
-                    if own.claude_session.is_none() && own.claude_fork.is_some() {
+                    if forking {
                         if session_id.is_empty() || Some(&session_id) == own.claude_fork.as_ref().map(|f| &f.session) {
                             break Err(format!("Claude Code {version} didn't fork its parent's session (--fork-session)"));
                         }
                         id = session_id;
-                        kept["claude_fork"] = Value::Null;
                     }
                     if !resuming { kept["claude_session"] = id.as_str().into() }
                     if tools != own.claude_tools { kept["claude_tools"] = tools.into() }
@@ -293,6 +295,12 @@ impl Worker<'_> {
                 Said::User { parent_tool_use_id: None, is_replay: true, uuid, .. } => {
                     // Claude Code takes in what it was told: the log has it here, where Claude Code's conversation does
                     self.log_reply(&mut reply);
+                    if forking { // the fork's conversation has a message: later runs resume it
+                        if let Err(e) = self.app.ask_session(self.name, |answer| Msg::Tune(obj! {"claude_fork" => Value::Null}, answer)) {
+                            break Err(format!("keeping Claude Code's fork {id}: {e}"));
+                        }
+                        forking = false;
+                    }
                     if let Some(taken) = told.pop_front() && !taken.logged {
                         append(&self.s, &entered(taken.message, uuid), &own.config);
                         self.logged();
@@ -394,7 +402,7 @@ impl Worker<'_> {
             sandbox.ro.push(jobs::logs(self.app, self.name)?.to_string_lossy().into_owned()); // its jobs' logs, which only the server writes
             // its login and sessions; not ~/.claude.json, its global settings, which a headless run does without,
             // and which Claude Code saves by putting a new file in its place, so a bind of it can go stale
-            sandbox.rw.push("~/.claude".into());
+            sandbox.rw.push(config_dir().map_or("~/.claude".into(), |dir| dir.to_string_lossy().into_owned())); // or where CLAUDE_CONFIG_DIR puts them
             sandbox.network = true; // the gateway is this server, on the network's loopback
             let mut wrapped = Command::new("bwrap");
             wrapped.args(bash::bwrap(&workspace, &sandbox)).args(command);
@@ -556,53 +564,112 @@ fn kill(child: &mut Child) {
 }
 
 /// Where a fork of Claude Code session `own` at its log's message `at` starts in its conversation: the
-/// entry of Claude Code's that the message ends at (ClaudeFork); None if it has no conversation yet (a
-/// fork that hasn't run yet has its parent's). A
-/// message logged since forks could be made says its entry (its source: entered); an older one is found
-/// in the conversation's file (~/.claude/projects/*/SESSION.jsonl) by its last block: a call or a
-/// result by its call's id, reasoning by its signature, text as the same text's nth time in the log.
+/// entry of Claude Code's that the message ends at (ClaudeFork); None if it has no conversation yet. A
+/// fork that hasn't run yet has its parent's, up to where it was forked. The entry is found in the
+/// conversation's file, ~/.claude/projects/*/SESSION.jsonl (or under CLAUDE_CONFIG_DIR: locate).
 pub fn fork_point(own: &crate::settings::SessionSettings, s: &connectome::store::Session, at: u64) -> Result<Option<crate::settings::ClaudeFork>, String> {
-    // a fork that hasn't run yet has its parent's conversation, which its log's messages share
-    let Some(session) = own.claude_session.clone().or_else(|| own.claude_fork.as_ref().map(|f| f.session.clone())) else { return Ok(None) };
-    let message = s.read("messages", at);
-    if let Some(entry) = message["source"].as_str().filter(|&s| s != crate::share::SOURCE) {
-        return Ok(Some(crate::settings::ClaudeFork { session, at: entry.into() }));
-    }
-    let cant = |why: &str| format!("can't find message {at} in Claude Code's conversation {session}: {why}; fork at another message");
-    let key = block_key(&message).ok_or_else(|| cant("it has nothing to find it by"))?;
-    // the same key's nth time: in the log up to the message, then among the conversation's entries
-    let nth = (0..at).filter(|&i| block_key(&s.read("messages", i)).as_ref() == Some(&key)).count();
-    let home = std::env::var_os("HOME").ok_or_else(|| cant("no HOME"))?;
-    let projects = Path::new(&home).join(".claude/projects");
+    let (session, end) = match (&own.claude_fork, &own.claude_session) {
+        (Some(fork), _) => (fork.session.clone(), Some(fork.at.clone())),
+        (None, Some(session)) => (session.clone(), None),
+        (None, None) => return Ok(None),
+    };
+    let cant = |why: &str| format!("can't fork at message {at}: {why}");
+    let projects = config_dir().ok_or_else(|| cant("no HOME, where Claude Code keeps its conversations"))?.join("projects");
     let file = std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|d| d.path().join(format!("{session}.jsonl"))).find(|f| f.is_file())
-        .ok_or_else(|| cant(&format!("its file isn't in {}", projects.display())))?;
+        .ok_or_else(|| cant(&format!("Claude Code's conversation {session} isn't in {}", projects.display())))?;
     let text = std::fs::read_to_string(&file).map_err(|e| cant(&e.to_string()))?;
-    let entries = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|e| matches!(e["type"].as_str(), Some("user" | "assistant")) && e["isSidechain"] != true && e["isMeta"] != true);
-    let found = entries.filter(|e| entry_key(e).as_ref() == Some(&key)).nth(nth);
-    let entry = found.and_then(|e| e["uuid"].as_str().map(str::to_string)).ok_or_else(|| cant("it isn't there"))?;
+    let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let log: Vec<Value> = s.span("messages", 0, s.count("messages") - 1).collect();
+    let entry = locate(&log, at as usize, &entries, end.as_deref()).map_err(|why| cant(&why))?;
     Ok(Some(crate::settings::ClaudeFork { session, at: entry }))
 }
 
-/// What finds a logged message in Claude Code's conversation: its last block's call id (a call's or a
-/// result's), its reasoning's signature, or its text, by who said it (the assistant, or anyone else,
-/// whom Claude Code took in as the user).
+/// Where Claude Code keeps its login and conversations: its CLAUDE_CONFIG_DIR, as this server's
+/// environment gives it (Claude Code's runs have the same), or ~/.claude.
+fn config_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
+}
+
+/// The entry of Claude Code's conversation (its file's `entries`) that log message `at` ends at. A message
+/// a turn logged keeps it as its source (entered): an entry's uuid, or, for one Claude Code took in
+/// mid-turn, its queued_command attachment's source_uuid. Otherwise (a turn's first message, logged before
+/// Claude Code started, or any from before this) it's found by walking back along the conversation's
+/// chain (parentUuid) from the nearest later message whose entry is known, or from the conversation's end
+/// (`end`, an unrun fork's start, or its last entry), pairing each logged message, newest first, with the
+/// next entry back that is it (a key: its last block's call or result id, reasoning's signature, or
+/// text). Replies and results come from Claude Code, so it has each: an entry they don't pair with is
+/// one the log doesn't have, passed over. What the log says to Claude Code it may not have had (a turn
+/// that failed before it began): one that doesn't pair is passed over, and if it's `at`, refused.
+fn locate(log: &[Value], at: usize, entries: &[Value], end: Option<&str>) -> Result<String, String> {
+    let by_uuid: std::collections::HashMap<&str, &Value> = entries.iter().filter_map(|e| Some((e["uuid"].as_str()?, e))).collect();
+    let queued = |e: &Value| e["type"] == "attachment" && e["attachment"]["type"] == "queued_command";
+    let known = |source: &Value| -> Option<&Value> {
+        let source = source.as_str()?;
+        by_uuid.get(source).copied().or_else(|| entries.iter().find(|e| queued(e) && e["attachment"]["source_uuid"] == source))
+    };
+    let uuid = |e: &Value| e["uuid"].as_str().map(str::to_string);
+    if let Some(e) = known(&log[at]["source"]) { return uuid(e).ok_or_else(|| "its entry has no uuid".into()) }
+    let never = || "Claude Code never took that message in (a turn that failed before it began): fork at another".to_string();
+    let parent = |e: &Value| e["parentUuid"].as_str().and_then(|p| by_uuid.get(p).copied());
+    // an entry that is a message, and its key: the user's (or one queued mid-turn), or a block of the assistant's
+    let message_key = |e: &Value| -> Option<(bool, String)> {
+        if queued(e) { return Some((false, told(&e["attachment"]["prompt"]))) }
+        if !matches!(e["type"].as_str(), Some("user" | "assistant")) || e["isSidechain"] == true || e["isMeta"] == true { return None }
+        entry_key(e)
+    };
+    let reply_of = |e: &Value| (e["type"] == "assistant").then(|| e["message"]["id"].as_str().map(str::to_string)).flatten();
+    // from the nearest later message whose entry is known, or the conversation's end
+    let anchored = (at + 1..log.len()).find_map(|j| Some((j, known(&log[j]["source"])?)));
+    let (mut k, mut cursor, mut reply) = match anchored {
+        Some((j, e)) => (j - 1, parent(e), reply_of(e)), // an earlier block of that reply is its own
+        None => {
+            let leaf = match end {
+                Some(end) => by_uuid.get(end).copied(),
+                None => entries.iter().rev().find(|e| message_key(e).is_some()),
+            };
+            (log.len() - 1, leaf, None)
+        }
+    };
+    loop {
+        while let Some(e) = cursor && message_key(e).is_none() { cursor = parent(e) } // the next message entry back
+        let Some(e) = cursor else { return Err(if k == at { never() } else { "it isn't in Claude Code's conversation".into() }) };
+        let (from_claude, wanted) = (log[k]["participant"] == "assistant" || log[k]["content"].arr().iter().any(|b| b.kind() == "tool_result"), block_key(&log[k]));
+        if wanted.is_some() && message_key(e) == wanted {
+            if k == at { return uuid(e).ok_or_else(|| "its entry has no uuid".into()) }
+            (k, cursor, reply) = (k - 1, parent(e), reply_of(e));
+        } else if reply.is_some() && reply_of(e) == reply {
+            cursor = parent(e); // an earlier block of the reply just paired
+        } else if from_claude {
+            cursor = parent(e); // an entry the log doesn't have
+        } else if k == at {
+            return Err(never());
+        } else {
+            k -= 1; // what the log told Claude Code that it never had
+        }
+    }
+}
+
+/// What finds a logged message in Claude Code's conversation: whether it's the assistant's, and its last
+/// block's call id (a call's or a result's), reasoning's signature, or text; or for anyone else's told
+/// to Claude Code, its texts, as one.
 fn block_key(message: &Value) -> Option<(bool, String)> {
     let (assistant, content) = (message["participant"] == "assistant", message["content"].arr());
-    if !assistant && content.iter().all(|b| b.kind() == "text") { return Some((false, told(content))) }
+    if !assistant && content.iter().all(|b| b.kind() == "text") { return Some((false, told(&message["content"]))) }
     Some((assistant, key_of(content.last()?, |b| b["toolUseId"].as_str())?))
 }
 
-/// What the user (or anyone else) told Claude Code: its texts, as one.
-fn told(content: &[Value]) -> String { format!("text:{}", content.iter().filter_map(|b| b["text"].as_str()).collect::<String>()) }
+/// What the user (or anyone else) told Claude Code: its texts, as one (a string, or text blocks).
+fn told(content: &Value) -> String {
+    let text = content.as_str().map(str::to_string).unwrap_or_else(|| content.arr().iter().filter_map(|b| b["text"].as_str()).collect());
+    format!("text:{text}")
+}
 
 /// The same of an entry of Claude Code's conversation: an assistant's holds one block; a user's, a
-/// result or what it was told (text, or text blocks).
+/// result or what it was told.
 fn entry_key(entry: &Value) -> Option<(bool, String)> {
     let assistant = entry["type"] == "assistant";
     let content = &entry["message"]["content"];
-    if let Some(text) = content.as_str() { return Some((assistant, format!("text:{text}"))) }
-    if !assistant && content.arr().iter().all(|b| b.kind() == "text") { return Some((false, told(content.arr()))) }
+    if !assistant && (content.is_string() || content.arr().iter().all(|b| b.kind() == "text")) { return Some((false, told(content))) }
     Some((assistant, key_of(content.arr().last()?, |b| b["tool_use_id"].as_str())?))
 }
 
@@ -631,6 +698,71 @@ fn new_uuid() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A conversation as Claude Code's file has it, a chain of entries: (uuid, kind, what) each, its
+    /// parent the one before; kinds "user" (text), "result" (call id), "call" and "text" (an assistant's
+    /// block, of reply `what` after a '/'), "queued" (text, its source_uuid "cmd-" and its uuid), or
+    /// anything else (an attachment the walk passes).
+    fn conversation(chain: &[(&str, &str, &str)]) -> Vec<Value> {
+        let mut parent = Value::Null;
+        chain.iter().map(|&(uuid, kind, what)| {
+            let (what, reply) = what.split_once('/').unwrap_or((what, ""));
+            let mut e = match kind {
+                "user" => obj! {"type" => "user", "message" => obj! {"role" => "user", "content" => what}},
+                "result" => obj! {"type" => "user", "message" => obj! {"role" => "user", "content" => vec![obj! {"type" => "tool_result", "tool_use_id" => what}]}},
+                "call" => obj! {"type" => "assistant", "message" => obj! {"id" => reply, "content" => vec![obj! {"type" => "tool_use", "id" => what}]}},
+                "text" => obj! {"type" => "assistant", "message" => obj! {"id" => reply, "content" => vec![obj! {"type" => "text", "text" => what}]}},
+                "queued" => obj! {"type" => "attachment", "attachment" => obj! {"type" => "queued_command", "prompt" => vec![obj! {"type" => "text", "text" => what}], "source_uuid" => format!("cmd-{uuid}")}},
+                _ => obj! {"type" => "attachment", "attachment" => obj! {"type" => kind}},
+            };
+            e["uuid"] = uuid.into();
+            e["parentUuid"] = std::mem::replace(&mut parent, uuid.into());
+            e
+        }).collect()
+    }
+
+    /// A log's message: who, its blocks (as conversation's kinds), and its source, if any.
+    fn logged(who: &str, blocks: &[(&str, &str)], source: Option<&str>) -> Value {
+        let content: Vec<Value> = blocks.iter().map(|&(kind, what)| match kind {
+            "call" => obj! {"type" => "tool_use", "id" => what},
+            "result" => obj! {"type" => "tool_result", "toolUseId" => what},
+            _ => obj! {"type" => "text", "text" => what},
+        }).collect();
+        sparse(obj! {"participant" => who, "content" => content, "source" => source})
+    }
+
+    #[test]
+    fn a_fork_starts_where_claude_codes_conversation_has_its_message() {
+        // a turn that calls Bash, "ok" told mid-turn (queued), its reply; "ok" as a turn of its own, the reply;
+        // "ok" whose turn failed before Claude Code began; "ok" again, its reply
+        let file = conversation(&[("u1", "user", "run it"), ("a0", "environment", ""), ("c1", "call", "toolu_1/m1"), ("r1", "result", "toolu_1"),
+            ("q1", "queued", "ok"), ("t1", "text", "done/m2"), ("u2", "user", "ok"), ("t2a", "text", "thinking/m3"), ("t2", "text", "yes/m3"),
+            ("u3", "user", "ok"), ("t3", "text", "again/m4")]);
+        let old = |log: &[Value], at| locate(log, at, &file, None); // a log from before entries were kept
+        let log = [logged("user", &[("text", "run it")], None), logged("assistant", &[("call", "toolu_1")], None), logged("user", &[("result", "toolu_1")], None),
+            logged("user", &[("text", "ok")], None), logged("assistant", &[("text", "done")], None), logged("user", &[("text", "ok")], None),
+            logged("assistant", &[("text", "yes")], None), logged("user", &[("text", "ok")], None), logged("user", &[("text", "ok")], None),
+            logged("assistant", &[("text", "again")], None)];
+        let found: Vec<Result<String, String>> = (0..log.len()).map(|at| old(&log, at)).collect();
+        let expected = ["u1", "c1", "r1", "q1", "t1", "u2", "t2", "", "u3", "t3"];
+        for (at, (got, want)) in found.iter().zip(expected).enumerate() {
+            match want {
+                "" => assert!(got.as_ref().is_err_and(|e| e.contains("never took")), "message {at}: {got:?}"),
+                want => assert_eq!(got.as_deref(), Ok(want), "message {at}"),
+            }
+        }
+        // a log since: what Claude Code said each message is (a queued one's, its source_uuid)
+        let log: Vec<Value> = log.into_iter().zip([None, Some("c1"), Some("r1"), Some("cmd-q1"), Some("t1"), Some("u2"), Some("t2"), None, None, Some("t3")])
+            .map(|(mut m, source)| { if let Some(s) = source { m["source"] = s.into() } m }).collect();
+        assert_eq!(locate(&log, 3, &file, None).as_deref(), Ok("q1"));
+        assert_eq!(locate(&log, 8, &file, None).as_deref(), Ok("u3")); // found back from the reply after it
+        assert_eq!(locate(&log, 5, &file, None).as_deref(), Ok("u2"));
+        assert!(locate(&log, 7, &file, None).is_err());
+        // an unrun fork, forked at t2: its log is the parent's to there, then its own message, whose turn failed
+        let fork: Vec<Value> = log[..7].iter().cloned().chain([logged("user", &[("text", "hello")], None)]).collect();
+        assert_eq!(locate(&fork, 5, &file, Some("t2")).as_deref(), Ok("u2"));
+        assert!(locate(&fork, 7, &file, Some("t2")).is_err());
+    }
 
     #[test]
     fn a_new_session_id_is_a_version_4_uuid() {

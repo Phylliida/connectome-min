@@ -585,15 +585,22 @@ last run started (`claude_tools` in its settings; before its first, Bash, Edit, 
 WebFetch and WebSearch), but its questions and this server's own, then any other it always allows,
 so a tool can be allowed before its first call. Claude Code keeps the conversation, in a session
 of its own that the first turn starts (`claude_session` in the session's settings, once Claude
-Code has started it) and later turns resume. A Claude Code session forks as any does, at once: each
-message its turns log keeps the entry of Claude Code's conversation it ends at (a uuid of Claude
-Code's, as the message's `source`), and one logged before (a turn's first message, or one from
-before forks could be made) is found in the conversation's file, `~/.claude/projects/*/SESSION.jsonl`,
-by its last block (a call's id, a result's, reasoning's signature, or its text); the fork's settings
-keep where it starts (`claude_fork`: the parent's session and that entry), and its first turn runs
-Claude Code `--resume PARENT --resume-session-at ENTRY --fork-session`, which resumes the parent's
-conversation there as a session of its own, the fork's from then on, the parent's untouched. A fork
-at a call, before its result, has Claude Code give the call a result saying it's missing. A turn's cost, as Claude Code's result counts it,
+Code has started it) and later turns resume. A Claude Code session forks as any does, at once, once
+its first turn has started Claude Code: the fork starts where Claude Code's conversation has the
+message, found in its file (`~/.claude/projects/*/SESSION.jsonl`, or under `CLAUDE_CONFIG_DIR` if the
+server's environment sets it, which Claude Code then uses too, and the sandbox binds instead). A
+message its turns logged keeps its entry there (a uuid of Claude Code's, as the message's `source`;
+for one Claude Code took in mid-turn, its `queued_command`'s); one logged before Claude Code started
+(a turn's first) or before this is found by walking back along the conversation from a later message
+whose entry is known, pairing each message with the next entry back that is it (its last block's call
+or result id, reasoning's signature, or text), so a text said many times is found at its own place; a
+message Claude Code never took in (a turn that failed before it began) can't be forked at, and says
+so. The fork's settings keep where it starts (`claude_fork`: the parent's session and that entry)
+until its first run's conversation has its first message, and that run is Claude Code `--resume
+PARENT --resume-session-at ENTRY --fork-session`, which resumes the parent's conversation there as a
+session of its own, the fork's from then on, the parent's untouched (a session imported from ChatGPT
+isn't told its history again). A fork at a call, before its result, has Claude Code give the call a
+result saying it's missing. A turn's cost, as Claude Code's result counts it,
 joins the session's costs. Stop kills Claude Code and what it started, the reply joining the log as
 far as it came. What the user says while a turn runs, and what a companion, a channel or a board
 tells the session, goes to Claude Code at once (`--replay-user-messages`): the user's shows above the
