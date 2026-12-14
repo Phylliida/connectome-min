@@ -241,6 +241,13 @@ this one's, the calendar warns of. Link each to the other to see the shared time
 A session's settings can say it's not coding ("Not coding"): from when that's on, a ping while the page shows it is logged `{"at": …, "coding": false}`, and its time, until the next ping of either kind, goes apart, shown as "not coding" in the calendar's day and left out of the totals; turning it on or off doesn't change time already logged. Only what's done on the page counts: reading without touching anything counts 2 minutes, and work
 outside the harness none.
 
+Each session's name in the sidebar, in Recent and in its workspace's group, says what it's doing:
+the context bar's blue while it works (a turn, the memories after it, or turns waiting for it),
+amber while it waits for you (a call to approve, or questions to answer), as it is otherwise once
+it has nothing to do. The page asks `GET /api/status` every 3 s while its tab is visible, and at once
+when it's shown again; the hub answers from what it holds, each session that isn't settled and what
+it's doing (`working` or `asking`), so asking costs nothing on disk.
+
 Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,
 downloads it as one file, `NAME.connectome.jsonl` (`GET /api/s/NAME/export`), and New session's
 "Import from: Exported session" makes a session of it (`POST /api/import?name=NAME`, up to 4 GiB),

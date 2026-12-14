@@ -505,10 +505,17 @@ def say(port, name, text, answers=None) -> tuple[str, str, list[float]]:
                         raise SystemExit(f'{name}: asked about {asked}, which the reply just logged doesn\'t have: {reply}')
                 seen['asked'].append(asked['tool'])
                 seen.setdefault('approvals', []).append(asked)
+                if (status := call(port, '/api/status').get(name)) != 'asking':             # the sidebar shows it waiting for the user
+                    raise SystemExit(f'{name}: waits for an answer about {asked["tool"]}, and its status is {status}')
                 choice = (answers or {}).get(asked['tool'], 'allow')   # an answer, or for questions what the user gives: {answers, annotations}
                 call(port, f'/api/s/{name}/approve', {'id': asked['id'], 'answer': 'answer', **choice} if isinstance(choice, dict) else {'id': asked['id'], 'answer': choice})
             thoughts.append(last.get('thinking', ''))
     seen['calls'] = calls
+    for _ in range(50):   # done, its memories formed: settled once its thread says it's idle, just after
+        if name not in call(port, '/api/status'): break
+        time.sleep(0.05)
+    else:
+        raise SystemExit(f'{name}: its turn is done, and its status is still {call(port, "/api/status")[name]}')
     if (ks := [m['k'] for m in remembered if m['stage'] == 'prefill']) and (ks[0] != 1 or ks != sorted(ks)):   # the job's memories, counted from its first
         raise SystemExit(f'{name}: a job\'s memories were numbered {ks}')
     if end.get('end', 'never ended') is not None:

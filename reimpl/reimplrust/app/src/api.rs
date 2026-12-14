@@ -146,6 +146,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
+        ("GET", ["api", "status"]) => Ok(Some(app.ask(Routed::Statuses))), // each session that isn't settled, and what it's doing: working or asking
         ("POST", ["api", "activity"]) => { // the user did something on a page (activity.rs), in the session it shows, if it shows one
             let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
             activity::ping(&app.root, !shown.is_some_and(|s| s.not_coding)).map(|at| Some(obj! {"at" => at}))

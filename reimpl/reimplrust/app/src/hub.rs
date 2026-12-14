@@ -28,6 +28,7 @@ pub enum Routed {
     Sandbox(Value, Sender<Result<Settings, String>>),
     Search(Value, Sender<Result<Settings, String>>),
     Linked(Value, Sender<Result<Settings, String>>),
+    Statuses(Sender<Value>),
     Draft(String, String, Sender<Result<(), String>>),
     Auto(String, bool, Sender<Result<bool, String>>),
     Post(Post, Sender<Result<Posted, String>>),
@@ -238,6 +239,10 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
                     tell(app, &mut sessions, boards::changes(app, &name, None, seen.entry(name.clone()).or_default()));
                 }
                 let _ = reply.send(changed);
+            }
+            Routed::Statuses(reply) => { // what each session that isn't settled is doing (Live::status)
+                let busy = sessions.iter().filter_map(|(name, live)| live.status().map(|s| (name.clone(), Value::from(s))));
+                let _ = reply.send(Value::Object(busy.collect()));
             }
             Routed::Exchange(session, record) => drop(app.gateway(&session).append("exchanges", record)),
             Routed::Stepped(by) => {
@@ -555,6 +560,14 @@ impl Live {
 
     /// Whether a turn runs that has yet to hand over its end.
     fn turning(&self) -> bool { self.turn.as_ref().is_some_and(|t| !t.ended) }
+
+    /// What the session is doing, for the sidebar, unless it's settled: "asking" while a call waits for
+    /// the user's answer (an approval, questions), else "working" while its thread has a job (a turn, the
+    /// memories after it) or turns wait for it; None once it has nothing to do.
+    fn status(&self) -> Option<&'static str> {
+        if self.turn.as_ref().is_some_and(|t| !t.asked.is_empty()) { return Some("asking") }
+        (self.turn.is_some() || !self.queued.is_empty() || (!self.idle && self.sent > 0)).then_some("working")
+    }
 
     /// An event to the pages, kept for those that come later while a turn runs (of a memory's progress,
     /// only the newest).

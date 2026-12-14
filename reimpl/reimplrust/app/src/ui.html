@@ -9,14 +9,14 @@
 <style>
 :root {
   --bg: #f7f6f3; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e3e0da;
-  --accent: #2f6fdf; --tail: #2f9e6a; --raw: #8a8780; --warn: #c2410c;
+  --accent: #2f6fdf; --tail: #2f9e6a; --raw: #8a8780; --warn: #c2410c; --asking: #b45309;
   --l1: #c9dcfb; --l2: #a5c4f6; --l3: #7ea8ee; --l4: #5a8de4; --l5: #3d72d6;
   --add: #e6f4ea; --del: #fbe9e7; --kw: #8250df; --str: #0a7a3e; --num: #b35900; --type: #b3006b;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a978f; --line: #33322f;
-    --accent: #6b9cf5; --tail: #4cc38a; --raw: #8f8c85; --warn: #f97316;
+    --accent: #6b9cf5; --tail: #4cc38a; --raw: #8f8c85; --warn: #f97316; --asking: #fbbf24;
     --l1: #23375c; --l2: #2b4778; --l3: #345a97; --l4: #3f6db5; --l5: #4b82d4;
     --add: #1c3326; --del: #3d2224; --kw: #c4a5ff; --str: #7ee2a8; --num: #ffb36b; --type: #ff8fc8;
   }
@@ -123,6 +123,9 @@ dialog .buttons small { margin-right: auto; }
 /* the sessions, grouped by workspace, then the channels */
 #sessions a, #channel-list a, #board-list a { display: block; padding: 4px 6px; border-radius: 6px; color: inherit; text-decoration: none; }
 #sessions a.on, #channel-list a.on, #board-list a.on { background: var(--panel); outline: 1px solid var(--line); }
+/* a session not settled (GET /api/status): working, the context bar's blue; waiting for the user's answer, amber */
+#sessions a.working, #sessions a.working small { color: var(--accent); }
+#sessions a.asking, #sessions a.asking small { color: var(--asking); }
 #sessions small, #channel-list small, #board-list small { color: var(--muted); }
 h2.with-button { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
 h2 .add { padding: 0 7px; font-size: 14px; line-height: 20px; color: var(--muted); }
@@ -348,6 +351,7 @@ const current = () => channel() == null && board() == null ? opened() : '';   //
 let state = null;   // the session as the server has it (a global the browser tests read)
 const page = {
   linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
+  status: {},                             // each session not settled, by name, and what it's doing: working, or asking the user (GET /api/status)
   calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
@@ -544,6 +548,22 @@ const App = () => {
     ${page.task && html`<${TaskDialog} />`}`;
 };
 
+// what each session is doing (GET /api/status), asked every STATUS_EVERY while this tab is visible,
+// and at once when it's shown again; the hub answers from what it holds, so asking is cheap
+const STATUS_EVERY = 3000;
+let statusing = false;
+async function loadStatus() {
+  if (statusing || document.visibilityState !== 'visible') return;
+  statusing = true;
+  try {
+    const now = await api('/api/status');
+    if (JSON.stringify(now) !== JSON.stringify(page.status)) { page.status = now; redraw(); }
+  } catch { /* the server's away: the colors stay as they were until it answers */ }
+  finally { statusing = false; }
+}
+setInterval(loadStatus, STATUS_EVERY);
+document.addEventListener('visibilitychange', loadStatus);
+
 // the sessions: the most recently changed first, from every workspace, RECENT at a time (More shows
 // RECENT more); then grouped by workspace (those without one last), a companion in its session's
 const RECENT = 10;
@@ -555,7 +575,8 @@ function Sessions() {
 }
 
 // a session's link, `depth` in under its parent, what's beside its name `more`
-const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.name}" class=${s.name === current() ? 'on' : ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}${more}</small></a>`;
+const STATUS_TITLES = { working: 'Working: a turn, memories forming, or messages waiting for it', asking: 'Waiting for you: a call to approve, or questions to answer' };
+const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.name}" class=${[s.name === current() && 'on', page.status[s.name]].filter(Boolean).join(' ')} title=${STATUS_TITLES[page.status[s.name]] ?? ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}${more}</small></a>`;
 
 // the sessions from every workspace, the most recently changed first, each with its workspace and when;
 // folded as a group is (its key ':recent', which no workspace's path is)
@@ -2944,6 +2965,7 @@ redraw();
 loadSettings();
 listSessions();
 loadTimer();
+loadStatus();
 listChannels();
 listBoards();
 subscribe();
