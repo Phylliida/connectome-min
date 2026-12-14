@@ -27,6 +27,9 @@ pub const WINDOW: u64 = 2 * 60 * 1000;
 /// How long a linked harness has to answer.
 const ASKING: Duration = Duration::from_secs(4);
 
+/// The most a linked harness's answer may take: six weeks of pings, every 15 s all day, are some 6 MB.
+const ANSWER: u64 = 16 << 20;
+
 /// How far a linked harness's clock may be from this one's, in milliseconds, before the page warns.
 pub const SKEW: i64 = 30_000;
 
@@ -124,8 +127,15 @@ pub fn linked(agent: &ureq::Agent, address: &str, from: u64, to: u64) -> Result<
     let asked = ping_time();
     let response = agent.get(&url).config().timeout_global(Some(ASKING)).build().call().map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
-    let text = response.into_body().with_config().limit(256 << 20).read_to_string().map_err(|e| e.to_string())?;
-    if status != 200 { return Err(format!("it answered HTTP {status}")) }
+    let text = response.into_body().with_config().limit(ANSWER).read_to_string().map_err(|e| e.to_string())?;
+    if status != 200 { // its reason, if it gives one: a harness refuses a Host other than its --addr
+        let why = json::parse(text.as_bytes()).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+        return Err(match why {
+            Some(why) => format!("it answered HTTP {status}: {why} (link it by the address it was started with, its --addr)"),
+            None if status == 404 => "it answered HTTP 404: is it a harness, updated to one with linked timers?".into(),
+            None => format!("it answered HTTP {status}"),
+        });
+    }
     let answer = json::parse(text.as_bytes()).map_err(|_| "its answer isn't a timer's (is it a harness, updated?)".to_string())?;
     let (Some(pings), Some(then)) = (answer["pings"].as_array(), answer["now"].as_u64()) else { return Err("its answer isn't a timer's (is it a harness, updated?)".into()) };
     let pings = pings.iter().filter_map(|p| Some((p[0].as_u64()?, p[1].as_bool().unwrap_or(true)))).collect();

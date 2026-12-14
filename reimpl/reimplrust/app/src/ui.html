@@ -347,6 +347,7 @@ const current = () => channel() == null && board() == null ? opened() : '';   //
 
 let state = null;   // the session as the server has it (a global the browser tests read)
 const page = {
+  linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
   calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
@@ -1322,7 +1323,7 @@ function Transcription() {
   const save = async (e) => {
     e.preventDefault();
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/transcription', { key: e.target.elements.key.value }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/transcription', { key: e.target.elements.key.value }));
       open.notes.transcription = 'Saved.';
       e.target.reset();   // the key blank again
     } catch (err) { open.notes.transcription = err.message; }
@@ -1345,7 +1346,7 @@ function SandboxFolders() {
     e.preventDefault();
     const { ro, rw, network } = e.target.elements, lines = (t) => t.value.split('\n').map((l) => l.trim()).filter(Boolean);
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/sandbox', { ro: lines(ro), rw: lines(rw), network: network.checked }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/sandbox', { ro: lines(ro), rw: lines(rw), network: network.checked }));
       open.notes.sandbox = 'Saved: the next command sees it.';
     } catch (err) { open.notes.sandbox = err.message; }
     draw();
@@ -1369,7 +1370,7 @@ function Search() {
     e.preventDefault();
     const { via, address } = e.target.elements, search = via.value === 'searxng' ? address.value.trim() : via.value;
     try {
-      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/search', { search: search || null }));
+      ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/search', { search: search || null }));
       open.notes.search = 'Saved: the next search goes there.';
     } catch (err) { open.notes.search = err.message; }
     draw();
@@ -1947,12 +1948,17 @@ function calendarWeeks(month) {
   }
   return weeks;
 }
+// a day's shade in the calendar, from 8% to 50%, by its share of the busiest day shown (4 h at least)
+function shading(days) {
+  const most = Math.max(4 * 36e5, ...[...days.values()].map((pieces) => worked(pieces)));
+  return (ms) => Math.round(8 + 42 * ms / most);
+}
 // the harnesses the timer is linked to (activity.rs): their time shows with this one's
 function LinkedHarnesses() {
-  const c = page.calendar, linked = c.linked ?? [];
+  const c = page.calendar, linked = page.linked ?? [], known = page.linked != null;   // the settings', not the calendar's, which a load fills
   const save = async (list) => {
     try {
-      await api('/api/activity/linked', { linked: list });
+      ({ linked: page.linked } = await api('/api/activity/linked', { linked: list }));
       c.linkError = '';
       await loadCalendar();
       loadTimer();
@@ -1960,14 +1966,15 @@ function LinkedHarnesses() {
   };
   const add = (e) => {
     e.preventDefault();
+    if (!known) return;
     const address = e.target.elements.address.value.trim();
     if (address) save([...linked, /^https?:\/\//.test(address) ? address : 'http://' + address]);
   };
   return html`<details class="linked" open=${linked.length > 0}><summary>Linked harnesses: ${linked.length ? linked.length : 'none'}</summary>
     <small>Your harnesses on other computers, by address: their time counts with this one's, at once on both counting once. Link each to the other to see it on both.</small>
     ${linked.map((a, i) => html`<div class="link"><i class="dot" style=${{ background: harnessColor(i + 1) }} />${a}
-      <button type="button" title="Unlink" onClick=${() => save(linked.filter((x) => x !== a))}>×</button></div>`)}
-    <form onSubmit=${add}><input name="address" placeholder="http://10.0.0.140:3001" /><button>Link</button></form>
+      <button type="button" title="Unlink" disabled=${!known} onClick=${() => save(linked.filter((x) => x !== a))}>×</button></div>`)}
+    <form onSubmit=${add}><input name="address" placeholder="http://10.0.0.140:3001" /><button disabled=${!known}>Link</button></form>
     ${c.linkError && html`<small class="warn">${c.linkError}</small>`}
   </details>`;
 }
@@ -1980,7 +1987,7 @@ function Calendar() {
     draw();
     loadCalendar();
   };
-  const most = Math.max(4 * 36e5, ...[...days.values()].map(worked));
+  const shade = shading(days);
   const chosen = c.day && days.get(c.day), resting = c.day && c.other?.get(c.day), start = c.day && new Date(c.day + 'T00:00').getTime(), length = c.day && nextDay(start) - start;
   return html`<dialog id="calendar" ref=${(d) => d && !d.open && d.showModal()} onClose=${() => { page.calendar = null; draw(); }}>
     <div class="month"><button type="button" onClick=${() => move(-1)}>‹</button>
@@ -1992,7 +1999,7 @@ function Calendar() {
         ${week.map((day) => {
           const key = dayKey(day), d = new Date(day), ms = worked(days.get(key));
           const classes = [OFF_DAYS.includes(d.getDay()) && 'off', d.getMonth() !== month.getMonth() && 'other', key === c.day && 'chosen'].filter(Boolean).join(' ');
-          return html`<td class=${classes}><button type="button" style=${ms ? { background: `color-mix(in srgb, var(--accent) ${Math.round(8 + 42 * ms / most)}%, transparent)` } : {}}
+          return html`<td class=${classes}><button type="button" style=${ms ? { background: `color-mix(in srgb, var(--accent) ${shade(ms)}%, transparent)` } : {}}
             title=${d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} onClick=${() => { c.day = key; draw(); }}>
             ${d.getDate()}<br />${ms ? hours(ms) : ''}
             ${ms > 0 && c.linked?.length > 0 && html`<span class="harnesses">${[0, ...c.linked.map((_, i) => i + 1)].map((w) => worked(days.get(key), w) > 0 && html`<span style=${{ flex: worked(days.get(key), w), background: harnessColor(w) }} />`)}</span>`}</button></td>`;
@@ -2290,7 +2297,7 @@ async function member(name, change) {
 }
 
 async function loadSettings() {
-  ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/settings'));
+  ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/settings'));
   queueUsage();
   redraw();
 }
@@ -2374,7 +2381,7 @@ function opening(tab = 'providers') {
 async function provide(card, body) {
   const open = page.settings;
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/settings', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/settings', body));
     open.notes[card] = '';
     open.notes[body.name.trim()] = 'Saved.';
     if (!card) open.made++;
@@ -2389,7 +2396,7 @@ async function provide(card, body) {
 async function changePreset(body) {
   const open = page.settings ?? {};   // the dialog may have closed before a pause's save (tune)
   try {
-    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search } = await api('/api/presets', body));
+    ({ providers: page.providers, presets: page.presets, transcription: page.transcription, sandbox: page.sandbox, search: page.search, linked: page.linked } = await api('/api/presets', body));
     open.note = 'Saved.';
     return true;
   } catch (err) {

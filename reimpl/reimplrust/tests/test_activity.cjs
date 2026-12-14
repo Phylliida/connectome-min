@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const ui = fs.readFileSync(path.join(__dirname, '../app/src/ui.html'), 'utf8');
 const code = ui.slice(ui.indexOf('// the timer (activity.rs)'), ui.indexOf("// the timer's end"));
-const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks, hours, runs})', {
+const timer = vm.runInNewContext(code + '\n({byDay, worked, weekStart, dayKey, dayStart, nextDay, calendarWeeks, hours, runs, shading})', {
   window: { addEventListener() {} }, document: {}, setInterval() {}, fetch() {}, api() {}, html() {}, redraw() {}, draw() {}, page: {},
 });
 const local = (text) => new Date(text).getTime();   // a local time, as 2026-03-08T01:30
@@ -69,4 +69,11 @@ test('linked harnesses: each piece keeps whose it is, a day reads as runs, and e
   assert.deepEqual(plain(timer.runs(day)), [[a, b + 10 * M, [0, 1]], [b + 20 * M, b + 22 * M, [1]]]);
   // a stretch from before linking (no harness) is this harness's
   assert.deepEqual(plain(timer.byDay([[a, b]]).get('2026-12-13')), [[a, b, 0]]);
+});
+
+test('a day is shaded by its share of the busiest day shown, never past 50%', () => {
+  const days = timer.byDay([[local('2026-12-01T09:00'), local('2026-12-01T10:00')], [local('2026-12-02T08:00'), local('2026-12-02T17:00')], [local('2026-12-03T09:00'), local('2026-12-03T12:00')]]);
+  const shade = timer.shading(days);
+  assert.deepEqual([1, 9, 3].map((h) => shade(h * H)), [13, 50, 22]);   // the 9-hour day, the busiest, is the darkest
+  assert.equal(timer.shading(timer.byDay([[0, H]]))(H), 19);           // under 4 h, scaled to 4 h
 });
