@@ -1,4 +1,4 @@
-//! A session's thread: it does its jobs one at a time, in the order they come (a message or fork told
+//! A session's thread: it does its jobs one at a time, in the order they come (a message told
 //! during a turn waits for it, but what the session's partner tells it, and a post in a channel it
 //! hears, joins the turn), the only one
 //! to write the session's log. A turn's chat message joins the log, then the turn takes steps until a
@@ -373,6 +373,23 @@ pub fn overhead(system: Option<&str>, definitions: &Option<Value>) -> f64 {
     density_tokens(system.unwrap_or("")) + definitions.as_ref().map_or(0.0, |d| density_tokens(&json::to_string(d)))
 }
 
+/// Session `name` forked at message `at` as `fork`, at once, even while a turn runs in it: a fork reads
+/// only what its parent's logs held at its message and before (store's fork), which a turn only appends
+/// to, as the page's reads of a running session do; a call it shares without a result gets one as its
+/// first turn starts (mend). Its parent's prompt, which its requests carry (context.rs), is the one as
+/// it was forked, and its settings its parent's, but with no companion, channel or board of its own.
+pub fn fork(app: &App, name: &str, at: u64, fork: &str) -> Result<(), String> {
+    let path = app.root.join(fork); // claimed here, as the fork is made
+    std::fs::create_dir(&path).map_err(|e| format!("can't fork {name} as {fork}: {e}"))?;
+    let parent = app.session(name);
+    let child = Session::fork(&parent, at, path);
+    if let Some(prompt) = parent.last("prompt") {
+        child.append("prompt", prompt);
+    }
+    let own = app.profile(name)?;
+    settings::write(&app.profile_path(fork), &SessionSettings { companion: None, accompanies: None, auto: false, channels: Default::default(), boards: Default::default(), ..own })
+}
+
 /// A session's thread, which does its `jobs` (Worker), and first those a turn took from them but left
 /// for after it (`later`). A job that panics (a file edited into something the library can't read)
 /// fails, and the next runs. Out of jobs, it tells the hub how many it has taken (Msg::Idle), so the
@@ -435,18 +452,6 @@ impl Worker<'_> {
         match job {
             Job::Say { text } => self.chat(id, stop, text.map(|text| said("user", text))),
             Job::Hear(Heard { from, text }) | Job::Notice(Heard { from, text }) => self.chat(id, stop, Some(said(&from, text))),
-            Job::Fork { at, name: fork, reply } => {
-                let path = self.app.root.join(&fork); // claimed here, when the fork is made
-                let made = std::fs::create_dir(&path).map_err(|e| format!("can't fork {} as {fork}: {e}", self.name));
-                let _ = reply.send(made.and_then(|()| {
-                    let child = Session::fork(&self.s, at, path);
-                    if let Some(prompt) = self.s.last("prompt") { // so its requests carry its parent's prompt (context.rs)
-                        child.append("prompt", prompt);
-                    }
-                    let own = self.app.profile(self.name)?; // a fork has no companion of its own, and is in no channel and on no board
-                    settings::write(&self.app.profile_path(&fork), &SessionSettings { companion: None, accompanies: None, auto: false, channels: Default::default(), boards: Default::default(), ..own })
-                }));
-            }
             Job::Fold { answer, .. } => drop(answer.send(Ok(None))), // no turn runs the Claude Code that sent it: it goes as it came
         }
     }

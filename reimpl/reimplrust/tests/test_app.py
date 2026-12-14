@@ -2000,6 +2000,16 @@ def chatted(turns, tls, ca, baseline) -> str:
         if len(times) < 5 or times[-1] - times[0] < 0.75:
             raise SystemExit(f'the reply reached the page all at once: {len(times)} pieces over {times[-1] - times[0]:.2f} s')
         settle(port, 'branch')
+        before = call(port, '/api/s/branch')['messages']   # a fork is made at once, while its session's turn runs, not after it
+        call(port, '/api/s/branch/say', {'text': 'answer slowly once more'})
+        for _ in range(100):
+            if call(port, '/api/s/branch')['running']: break
+            time.sleep(0.02)
+        started = time.time()
+        twig = call(port, '/api/s/branch/fork', {'at': before - 1, 'name': 'twig'})
+        if time.time() - started > 0.5 or twig['messages'] != before or not call(port, '/api/s/branch')['running']:
+            raise SystemExit(f'a fork during a turn took {time.time() - started:.2f} s, made {twig["messages"]} messages of {before}, the turn running: {call(port, "/api/s/branch")["running"]}')
+        settle(port, 'branch')
         exported = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/s/branch/export', timeout=60).read()   # the fork as one file, its parent's share with it (export.rs)
         imported = lambda data, name: urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/api/import?name={name}', data=data, headers={'x-connectome': '1'}), timeout=60)
         carried = json.loads(imported(exported, 'carried').read())['name']

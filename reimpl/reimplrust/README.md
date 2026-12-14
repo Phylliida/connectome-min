@@ -271,7 +271,8 @@ To move every session at once, copy `ROOT` instead.
 - `ROOT/NAME/draft.json`: the message you're writing to the session, as a JSON string, saved as you
   type it (one save at a time, the newest text next) and emptied as you send it, so each session
   keeps its own and a page opening the session, here or on another device, puts it back in the box.
-- `ROOT/NAME/fork.json`, in a session forked from another: its parent, by its path relative to the
+- `ROOT/NAME/fork.json`, in a session forked from another (made at once, even while a turn runs in its
+  parent, since a fork reads only what the parent's logs held up to its message): its parent, by its path relative to the
   fork's (so `ROOT` can be moved or copied whole), the message it was forked at, and how many of the
   parent's records it shares. One from before, naming the parent by an absolute path a move leaves
   stale, is repaired as the session is read: the parent is the session of that name beside the fork,

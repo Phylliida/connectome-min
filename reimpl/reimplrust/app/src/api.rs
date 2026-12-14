@@ -271,9 +271,9 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
             if at >= s.count("messages") {
                 return Err(format!("can't fork {name} at {at}: it has {} messages", s.count("messages")));
             }
-            let (reply, made) = channel();
-            app.ask_session(name, |job| Msg::Job(Job::Fork { at, name: fork.into(), reply }, job));
-            made.recv().expect("the session's thread answers").map(|()| Some(state(app, fork, &app.session(fork))))
+            crate::work::fork(app, name, at, fork)?; // at once, whatever its session is doing
+            app.hub.send(Routed::Seen(fork.to_string())).expect("the hub runs"); // seen as made, as a new session is
+            Ok(Some(state(app, fork, &app.session(fork))))
         }
         ("POST", ["settings"]) => app.ask_session(name, |reply| Msg::Tune(body.clone(), reply)).map(|()| Some(state(app, name, &s))),
         ("GET", ["schedule"]) => Ok(Some(app.ask(|reply| Routed::Schedule(name.into(), reply)))),
