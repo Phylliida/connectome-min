@@ -243,10 +243,15 @@ outside the harness none.
 
 Each session's name in the sidebar, in Recent and in its workspace's group, says what it's doing:
 the context bar's blue while it works (a turn, the memories after it, or turns waiting for it),
-amber while it waits for you (a call to approve, or questions to answer), as it is otherwise once
-it has nothing to do. The page asks `GET /api/status` every 3 s while its tab is visible, and at once
-when it's shown again; the hub answers from what it holds, each session that isn't settled and what
-it's doing (`working` or `asking`), so asking costs nothing on disk.
+amber while it waits for you (a call to approve, or questions to answer); once it's settled, red if
+its last turn failed (after its retries, or the server stopped in it) since you last looked at it,
+green if its log grew since then, and as it is otherwise. Looking at it is having it open in a tab
+you can see: `ROOT/NAME/seen.json` keeps how many messages it had then, and when (`{messages, at}`,
+in milliseconds since 1970), so every page, on any device, shares it, and a restart keeps it; a
+new session's is made with it, and one without one (each, the first time) is taken as seen as it is. The page asks `POST
+/api/status` (`{viewing}`, the session it shows) every 3 s while its tab is visible, at once when
+it's shown again, and as it opens another session: `working` and `asking` the hub answers from what
+it holds; `failed` and `unseen` come from each session's files, a few small reads.
 
 Moving a session to another server (`app/src/export.rs`): **Export**, beside the Session heading,
 downloads it as one file, `NAME.connectome.jsonl` (`GET /api/s/NAME/export`), and New session's

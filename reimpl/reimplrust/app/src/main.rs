@@ -78,6 +78,8 @@ impl App {
 
     fn draft_path(&self, name: &str) -> PathBuf { self.root.join(name).join("draft.json") }
 
+    fn seen_path(&self, name: &str) -> PathBuf { self.root.join(name).join("seen.json") }
+
     fn turn_status_path(&self, name: &str) -> PathBuf { self.root.join(name).join("turn_status.json") }
 
     /// Every session's settings, by name, of those that have them.

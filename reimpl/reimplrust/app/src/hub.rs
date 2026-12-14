@@ -29,6 +29,7 @@ pub enum Routed {
     Search(Value, Sender<Result<Settings, String>>),
     Linked(Value, Sender<Result<Settings, String>>),
     Statuses(Sender<Value>),
+    Seen(String),
     Draft(String, String, Sender<Result<(), String>>),
     Auto(String, bool, Sender<Result<bool, String>>),
     Post(Post, Sender<Result<Posted, String>>),
@@ -225,6 +226,12 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
             Routed::Sandbox(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.sandbox(&v)))),
             Routed::Search(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.searching(&v)))),
             Routed::Linked(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.linking(&v)))),
+            Routed::Seen(name) => { // the user has seen the session as it is now (seen.json), unless it isn't one
+                if crate::api::named(&name) && app.root.join(&name).is_dir() {
+                    let seen = Seen { messages: app.session(&name).count("messages"), at: crate::activity::ping_time() };
+                    if let Err(why) = settings::write(&app.seen_path(&name), &seen) { eprintln!("{why}") }
+                }
+            }
             Routed::Draft(name, text, reply) => drop(reply.send(settings::write(&app.draft_path(&name), &text))),
             Routed::Auto(name, on, reply) => drop(reply.send(auto(app, &sessions, &name, on))),
             Routed::Post(p, reply) => drop(reply.send(post(app, &mut sessions, &mut watching, p))),
@@ -365,6 +372,21 @@ struct Turn {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 enum LastTurn { Running, Ended { error: Option<String> } }
+
+/// What the user last saw of a session (seen.json, which the hub writes as a page shows it): how many
+/// messages it had, and when, in milliseconds since 1970. All the pages share it.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Seen { pub messages: u64, pub at: u64 }
+
+/// When session `name`'s last turn failed (it ended with an error, after its retries, or the server
+/// stopped in it), in milliseconds since 1970, as its turn_status.json says; None if it didn't.
+pub fn failed_at(app: &App, name: &str) -> Option<u64> {
+    let path = app.turn_status_path(name);
+    let last: LastTurn = settings::read(&path).ok()?;
+    last.error_when_idle()?;
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
 
 impl LastTurn {
     fn error_when_idle(&self) -> Option<String> {

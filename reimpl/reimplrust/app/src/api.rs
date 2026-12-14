@@ -146,7 +146,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
-        ("GET", ["api", "status"]) => Ok(Some(app.ask(Routed::Statuses))), // each session that isn't settled, and what it's doing: working or asking
+        ("POST", ["api", "status"]) => Ok(Some(statuses(app, body["viewing"].as_str()))), // each session that isn't settled or seen, and what it's doing
         ("POST", ["api", "activity"]) => { // the user did something on a page (activity.rs), in the session it shows, if it shows one
             let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
             activity::ping(&app.root, !shown.is_some_and(|s| s.not_coding)).map(|at| Some(obj! {"at" => at}))
@@ -422,6 +422,7 @@ pub(super) fn create(app: &App, v: &Value) -> Result<Value, String> {
             settings::write(&app.profile_path(name), &first)?;
         }
     }
+    app.hub.send(Routed::Seen(name.to_string())).expect("the hub runs"); // seen as made: what comes of it from now on shows (statuses)
     Ok(state(app, name, &app.session(name)))
 }
 
@@ -500,6 +501,31 @@ fn covers(s: &Session, cfg: &Config) -> Vec<Vec<(u64, u64)>> {
 
 /// Every session: its name, messages, the session it forked from, its workspace, and its companion or
 /// the session it accompanies.
+/// Each session the sidebar colors, by name: "asking" while a call waits for the user's answer,
+/// "working" while it has jobs (the hub's), else, once settled, "failed" if its last turn failed since
+/// the user last saw it, or "unseen" if its log grew since then (seen.json). The session the page shows
+/// (`viewing`, which it says only while its tab is visible) is seen first. A session the user has never
+/// seen has its seen.json made as it is now, so only what comes after shows.
+pub(super) fn statuses(app: &App, viewing: Option<&str>) -> Value {
+    if let Some(name) = viewing { app.hub.send(Routed::Seen(name.to_string())).expect("the hub runs") }
+    let mut all = match app.ask(Routed::Statuses) { Value::Object(busy) => busy, _ => Default::default() };
+    let names = std::fs::read_dir(&app.root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n));
+    for name in names.filter(|n| Some(n.as_str()) != viewing).collect::<Vec<_>>() {
+        if all.contains_key(&name) { continue }
+        let Ok(seen) = settings::read::<crate::hub::Seen>(&app.seen_path(&name)) else {
+            app.hub.send(Routed::Seen(name)).expect("the hub runs");
+            continue;
+        };
+        let status = catch_unwind(AssertUnwindSafe(|| {
+            if crate::hub::failed_at(app, &name).is_some_and(|at| at > seen.at) { Some("failed") }
+            else if app.session(&name).count("messages") > seen.messages { Some("unseen") }
+            else { None }
+        })).unwrap_or(None); // one whose files can't be read the listing shows as broken
+        if let Some(status) = status { all.insert(name, status.into()); }
+    }
+    Value::Object(all)
+}
+
 fn sessions(app: &App) -> Value {
     let names: BTreeSet<String> = std::fs::read_dir(&app.root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)).collect();
     Value::Array(names.iter().map(|name| {
