@@ -246,11 +246,10 @@ since one holds the keys:
   reads but can't write, and when one ends its exit and the end of its log come to the session as a message (`app/src/jobs.rs`).
   Off, the tools fail, saying so. Claude Code sessions always have them, through connectome's MCP server.
 
-While any background jobs run, the sidebar and the Tiles toolbar show a count for the whole
-server, including sessions outside the current layout. Click it for the names, their sessions and
-when they started; the list updates with the session colors (`POST /api/status` with `jobs: true`).
-Each session link and tile header also shows its own count. These are jobs started with `run_job`,
-not foreground tools or model turns. Commands and logs aren't sent in the status response.
+When a session has running background jobs (`run_job`), their names and local start times appear
+above its chat, in the normal view or in its own tile. The strip updates with the session colors
+(`POST /api/status` with `jobs: true`) and disappears when the last job ends. Commands and logs
+aren't sent in the status response.
 
 The timer (`app/src/activity.rs`), under New session or in the Tiles toolbar: the time you've worked in the harness this
 week (from Saturday; Thursday and Friday are marked as days off) and today; clicked, a calendar of

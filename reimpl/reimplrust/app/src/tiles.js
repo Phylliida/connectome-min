@@ -35,7 +35,7 @@ function miniature(root) {
   return html`<svg viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">${rects}</svg>`;
 }
 
-function tileManager({page, redraw, ago, status, titles, listSessions, Timer, JobCount}) {
+function tileManager({page, redraw, ago, status, titles, listSessions, Timer, RunningJobs}) {
   let saved, index, edit, before, saving, error, picker, focus, active, connection, connecting, refresh, alerts = 0;
   const layout = () => edit || saved?.layouts[index];
   const back = () => decodeURIComponent(location.hash.slice(1)).slice('tiles:'.length);
@@ -229,10 +229,10 @@ function tileManager({page, redraw, ago, status, titles, listSessions, Timer, Jo
       ${name && html`<header data-session=${name}>
         <button class=${'tile-title '+(phase || '')} title=${name} onClick=${() => edit ? open(n) : expand(name)}>${name}</button>
         ${!focus && html`<button class="icon" title="Choose session" aria-label="Choose session" onClick=${() => open(n)}>${tilePath('M6 9l6 6 6-6')}</button>`}
-        <${JobCount} name=${name} />
         <small title=${titles[phase]}>${({working:'Working',asking:'Waiting',unseen:'Done',failed:'Failed'})[phase]}</small>
         ${!edit && html`<button class="icon" title=${focus ? 'Back to tiles' : 'Expand'} onClick=${() => expand(name)}>${tilePath(focus ? 'M20 12H4l7-7M4 12l7 7' : 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5')}</button>`}
       </header>`}
+      ${exists && html`<${RunningJobs} name=${name} />`}
       ${exists ? html`<${Chat} key=${name} name=${name} />` : html`<button class="tile-pick" onClick=${() => open(n)}>${name ? 'Session missing · Replace' : '+ Choose session'}</button>`}
       ${edit && !saving && html`<footer>
         ${room && html`<button title="Split into columns" onClick=${() => split(n,parent,i,'x')}>${tilePath('M2 4h20v16H2z M12 4v16')} Columns</button>
@@ -278,7 +278,6 @@ function tileManager({page, redraw, ago, status, titles, listSessions, Timer, Jo
     return html`<nav aria-label="Tile layouts">
       <button class="icon" title="Leave tiles" aria-label="Leave tiles" onClick=${close}>${tileIcon()}</button>
       <${Timer} />
-      <${JobCount} />
       ${edit ? html`<input aria-label="Layout name" maxlength="40" value=${edit.name} onInput=${e => edit.name=e.target.value} disabled=${saving} />
         <span class="tile-tip">Split a tile, drag a divider or choose sessions.</span>
         ${index < saved.layouts.length && saved.layouts.length > 1 && html`<button disabled=${saving} onClick=${() => save(true)}>Delete layout</button>`}
@@ -295,7 +294,7 @@ function tileManager({page, redraw, ago, status, titles, listSessions, Timer, Jo
     </nav>`;
   }
   function keys(e) {
-    if (e.key !== 'Escape' || page.calendar || page.jobsOpen || picker || saving || e.defaultPrevented || (!focus && e.target.closest('.tile-chat'))) return;
+    if (e.key !== 'Escape' || page.calendar || picker || saving || e.defaultPrevented || (!focus && e.target.closest('.tile-chat'))) return;
     if (focus) expand(null); else if (edit) cancel(); else close();
   }
   class View extends preact.Component {

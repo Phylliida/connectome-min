@@ -337,13 +337,13 @@ pre#detail { white-space: pre-wrap; background: var(--panel); border: 1px solid 
   #chat, #memory { grid-column: auto; }
   #chat { height: 80vh; }
 }
-/* Running jobs outlive turns, so show them separately from the turn colors. */
-.jobs-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
-aside > .jobs-count { width: 100%; margin: -2px 0 10px; text-align: left; }
-#running-jobs .job { display: flex; gap: 12px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
-#running-jobs .job span { overflow-wrap: anywhere; }
-#running-jobs .job small { flex: none; color: var(--muted); }
-#running-jobs .job a { color: var(--accent); }
+/* A session's running jobs stay above its scrolling chat, clear of the side tabs. */
+.running-jobs { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; padding: 6px 24px;
+  border-bottom: 1px solid var(--line); max-height: min(25%, 6rem); overflow: auto; font-size: 12px; }
+.tile .running-jobs { padding: 4px 9px; }
+.running-jobs span { overflow-wrap: anywhere; }
+.running-jobs span::before { content: '▶'; font-size: 10px; color: var(--muted); margin-right: 6px; }
+.running-jobs time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tiled nav #timer { width: auto; margin: 0; white-space: nowrap; }
 .tiled nav { flex-wrap: wrap; }
 .tiled nav .tile-tabs { min-width: 0; max-width: 45vw; }
@@ -521,7 +521,7 @@ let state = null;   // the session as the server has it (a global the browser te
 const page = {
   linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
   status: {},                             // turn colors (POST /api/status)
-  jobs: [], jobsOpen: false,              // running background jobs and whether their list is open
+  jobs: [],                               // running background jobs, shown above their own chats
   calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
   sessions: [], providers: [], presets: {}, channels: [], boards: [],
   transcription: {},                      // whether the transcription (Record) has a key: {key}
@@ -620,7 +620,7 @@ function Tab({ side, what }) {
 }
 
 const App = () => {
-  if (tiling()) return html`<${tiles.View} />${page.calendar && html`<${Calendar} />`}${page.jobsOpen && html`<${RunningJobs} />`}`;
+  if (tiling()) return html`<${tiles.View} />${page.calendar && html`<${Calendar} />`}`;
   const [line, warn] = status(), c = channel(), b = board();
   return html`
     ${!tile && html`<aside hidden=${!page.panels.left}>
@@ -633,7 +633,6 @@ const App = () => {
         <button id="open-settings" class="icon" title="Settings: providers, presets and transcription" aria-label="Settings" onClick=${() => opening()}>${ICONS.gear()}</button>
       </div>
       <${Timer} />
-      <${JobCount} />
       ${page.providers.length > 0 && !page.providers.some(ready) && html`<small class="nokey">Connect a provider in Settings to chat.</small>`}
       <h2>Sessions</h2>
       <${Sessions} />
@@ -645,6 +644,7 @@ const App = () => {
     <section id="chat">
       ${!tile && html`<${Tab} side="left" what="the sessions, channels and boards" />
       <${Tab} side="right" what=${b != null ? 'the board\'s description and members' : c != null ? 'the channel\'s members' : 'the session\'s settings and memory'} />`}
+      ${!tile && current() && html`<${RunningJobs} name=${current()} />`}
       ${b != null ? html`<${BoardView} />` : c != null ? html`<${Posts} />` : html`<${Log} />`}
       <div id="status" class=${warn ? 'warn' : ''}>${line}</div>
       ${b == null && c == null && html`<${QueuedList} />`}
@@ -669,7 +669,6 @@ const App = () => {
       <pre id="detail">${page.detail || 'Select a memory or chunk.'}</pre>`}
     </aside>
     <datalist id="folders">${page.folders.map((f) => html`<option key=${f} value=${f} />`)}</datalist>
-    ${page.jobsOpen && html`<${RunningJobs} />`}
     ${page.creating && html`<${NewSession} />`}
     ${page.settings && html`<${Settings} />`}
     ${page.calendar && html`<${Calendar} />`}
@@ -692,7 +691,7 @@ async function loadStatus(left = null) {
   try {
     [statusShown, left, statusLeft] = [(tiling() ? tiles.focused() : current()) || null, statusLeft, null];
     const {status, jobs} = await api('/api/status', { viewing: statusShown, left, jobs: true });
-    if (page.jobsOpen || JSON.stringify(status) !== JSON.stringify(page.status) || JSON.stringify(jobs) !== JSON.stringify(page.jobs)) {
+    if (JSON.stringify(status) !== JSON.stringify(page.status) || JSON.stringify(jobs) !== JSON.stringify(page.jobs)) {
       [page.status, page.jobs] = [status, jobs];
       redraw();
     }
@@ -702,25 +701,13 @@ async function loadStatus(left = null) {
     if (statusAgain) { statusAgain = false; loadStatus(); }
   }
 }
-// Both toolbars list all jobs, even when their session isn't on this layout. A session's count
-// shows the names on hover and the same list on tap, without marking a session as read.
-function JobCount({name, inline}) {
-  const jobs = name ? page.jobs.filter(j => j.session === name) : page.jobs;
+// One strip per session, including in Tiles. The outer page owns the status poll for every tile.
+function RunningJobs({name}) {
+  const jobs = page.jobs.filter(j => j.session === name);
   if (!jobs.length) return null;
-  const title = jobs.map(j => `${j.session} · ${j.name}`).join('\n');
-  const label = `▶ ${jobs.length} job${jobs.length === 1 ? '' : 's'}`;
-  if (inline) return html`<small title=${title}> · ${label}</small>`;
-  return html`<button class="jobs-count" title=${title} onClick=${() => { page.jobsOpen = true; draw(); }}>${label}${!name && ' running'}</button>`;
-}
-function RunningJobs() {
-  return html`<dialog id="running-jobs" ref=${d => d && !d.open && d.showModal()} onMouseDown=${outside} onClose=${() => { page.jobsOpen = false; draw(); }}>
-    <h2>Running background jobs</h2>
-    ${!page.jobs.length && html`<small>No jobs running.</small>`}
-    ${page.jobs.map(j => html`<div class="job">
-      <span><a href=${'#' + j.session} onClick=${e => e.target.closest('dialog').close()}>${j.session}</a> · ${j.name}</span>
-      <small title=${new Date(j.started*1000).toLocaleString()}>Started ${ago(j.started)}</small></div>`)}
-    <div class="buttons"><button onClick=${e => e.target.closest('dialog').close()}>Close</button></div>
-  </dialog>`;
+  return html`<div class="running-jobs" data-session=${name} role="group" aria-label="Running background jobs">
+    ${jobs.map(j => html`<span key=${j.name}>${j.name} <time title=${new Date(j.started * 1000).toLocaleString()}>since ${clock(j.started * 1000)}</time></span>`)}
+  </div>`;
 }
 
 // the sessions: the most recently changed first, from every workspace, RECENT at a time (More shows
@@ -736,7 +723,7 @@ function Sessions() {
 // a session's link, `depth` in under its parent, what's beside its name `more`
 const STATUS_TITLES = { working: 'Working: a turn, memories forming, or messages waiting for it', asking: 'Waiting for you: a call to approve, or questions to answer',
   unseen: 'Done: new since you last looked', failed: 'Its last turn failed since you last looked' };
-const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.name}" class=${[s.name === current() && 'on', page.status[s.name]].filter(Boolean).join(' ')} title=${STATUS_TITLES[page.status[s.name]] ?? ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}${more}</small><${JobCount} name=${s.name} inline /></a>`;
+const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.name}" class=${[s.name === current() && 'on', page.status[s.name]].filter(Boolean).join(' ')} title=${STATUS_TITLES[page.status[s.name]] ?? ''} style="padding-left:${6 + depth * 14}px">${s.name} <small>${s.messages}${s.parent ? ' · from ' + s.parent.at : ''}${s.accompanies ? ' · companion' : ''}${more}</small></a>`;
 
 // the sessions from every workspace, the most recently changed first, each with its workspace and when;
 // folded as a group is (its key ':recent', which no workspace's path is)
@@ -3107,7 +3094,7 @@ if (tile) {
   };
 }
 Object.defineProperty(window, 'state', {get: () => state});
-const tiles = tileManager({page, redraw, ago, status: loadStatus, titles: STATUS_TITLES, listSessions, Timer, JobCount});
+const tiles = tileManager({page, redraw, ago, status: loadStatus, titles: STATUS_TITLES, listSessions, Timer, RunningJobs});
 setInterval(loadStatus, STATUS_EVERY);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') return loadStatus();
