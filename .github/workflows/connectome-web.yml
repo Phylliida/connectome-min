@@ -29,7 +29,10 @@ jobs:
       - run: rustup target add ${{ matrix.target }}
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools   # ring's C, for musl
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p connectome-web
+      - if: contains(matrix.target, 'musl')
+        run: make TARGET=${{ matrix.target }}
+      - if: ${{ !contains(matrix.target, 'musl') }}
+        run: cargo build --release --locked --target ${{ matrix.target }} -p connectome-web
       - if: ${{ !matrix.cross }}
         run: cargo test --release --locked --target ${{ matrix.target }} -p connectome
       - if: matrix.suite

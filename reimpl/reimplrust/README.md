@@ -89,10 +89,19 @@ it did), the page draws a line before it: what it shows instead of what, and the
 priced as the planner prices them.
 
 `.github/workflows/connectome-web.yml` builds standalone binaries on GitHub's runners: Linux
-(static, x86_64 and arm64), Windows (x86_64) and macOS (arm64 and x86_64). Locally, `cargo build
---release`.
+(static, x86_64 and arm64), Windows (x86_64) and macOS (arm64 and x86_64). On Linux, `make` builds the static release for the host architecture. It needs
+`rustup target add "$(uname -m)-unknown-linux-musl"`, a musl C compiler (`musl-tools` on Ubuntu,
+`pkgsMusl.stdenv.cc` in a Nix shell with rustup), GNU make and binutils. It checks with `readelf`
+that the executable needs neither an ELF interpreter nor any shared libraries before replacing
+`target/release/connectome-web` atomically. Distribute this build. A plain `cargo build --release`
+on Linux can overwrite it with a host build that depends on the local loader, which Nix garbage
+collection can remove. On Windows and macOS use `cargo build --release`.
+
+The static executable still needs any external programs you configure or use (e.g. Claude Code,
+bash or bubblewrap); their own dependencies are separate.
 
 ```sh
+make    # Linux
 ./target/release/connectome-web        # opens http://127.0.0.1:8080; add a provider's key in its Settings
 ```
 
