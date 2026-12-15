@@ -181,7 +181,7 @@ fn sign_in_and_turn_use_the_registered_plan() {
     settings::write(&app.profile_path("chat"), &profile).unwrap();
     std::thread::spawn(move || crate::hub::hub(app, inbox));
     let (events, watch) = mpsc::channel();
-    app.ask_session("chat", |reply| Msg::Follow(events, reply));
+    app.ask_session("chat", |reply| Msg::Follow(crate::hub::Follower { index: 0, events }, reply));
     let session = app.session("chat");
     let stream = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}],\"usage\":{\"input_tokens\":13,\"output_tokens\":1}}}\n\n";
     let call = json!({"type":"response.completed","response":{"output":[{"type":"function_call","namespace":"connectome","name":"ask_user","call_id":"call_123","arguments":"{}"}]}});
@@ -207,7 +207,7 @@ fn sign_in_and_turn_use_the_registered_plan() {
         let job =
             app.ask_session("chat", |reply| Msg::Job(Job::Say { text: Some("hello ".repeat(200)) }, reply));
         loop {
-            match watch.recv_timeout(Duration::from_secs(5)).unwrap() {
+            match watch.recv_timeout(Duration::from_secs(5)).unwrap().1 {
                 Event::Done(id) if id == job => break,
                 Event::End(Some(e)) => panic!("turn failed: {e}"),
                 Event::Retry { .. } => retries += 1,
@@ -366,11 +366,11 @@ fn sign_in_and_turn_use_the_registered_plan() {
     assert!(!String::from_utf8_lossy(&last_fetch).to_lowercase().contains("authorization:"));
     mock.reply(&format!("{API}/responses"), 200, stream);
     let (events, imported) = mpsc::channel();
-    app.ask_session("imported", |reply| Msg::Follow(events, reply));
+    app.ask_session("imported", |reply| Msg::Follow(crate::hub::Follower { index: 0, events }, reply));
     let job =
         app.ask_session("imported", |reply| Msg::Job(Job::Say { text: Some("My follow-up".into()) }, reply));
     loop {
-        match imported.recv_timeout(Duration::from_secs(5)).unwrap() {
+        match imported.recv_timeout(Duration::from_secs(5)).unwrap().1 {
             Event::Done(id) if id == job => break,
             Event::End(Some(e)) => panic!("imported turn failed: {e}"),
             _ => {}
@@ -388,9 +388,9 @@ fn sign_in_and_turn_use_the_registered_plan() {
     let terminal = json!({"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Plan limit reached"}}});
     mock.reply(&format!("{API}/responses"), 200, &format!("data: {terminal}\n\n"));
     let (events, finished) = mpsc::channel();
-    app.ask_session(failure, |reply| Msg::Follow(events, reply));
+    app.ask_session(failure, |reply| Msg::Follow(crate::hub::Follower { index: 0, events }, reply));
     let job = app.ask_session(failure, |reply| Msg::Job(Job::Say { text: Some("hello".into()) }, reply));
-    while !matches!(finished.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Done(id) if id == job) {}
+    while !matches!(finished.recv_timeout(Duration::from_secs(5)).unwrap().1, Event::Done(id) if id == job) {}
     let (running, _, error) = app.ask_session(failure, Msg::Status);
     assert!(!running && error.as_deref().unwrap().contains("Plan limit reached"));
     std::fs::create_dir(root.join("reopened")).unwrap();
@@ -405,11 +405,11 @@ fn sign_in_and_turn_use_the_registered_plan() {
         std::fs::create_dir(root.join(name)).unwrap();
         settings::write(&app.profile_path(name), &unchunked).unwrap();
         let (events, heard) = mpsc::channel();
-        app.ask_session(name, |reply| Msg::Follow(events, reply));
+        app.ask_session(name, |reply| Msg::Follow(crate::hub::Follower { index: 0, events }, reply));
         let job = app.ask_session(name, |reply| Msg::Job(Job::Say { text: Some("Is the empty set a subset of every set?".into()) }, reply));
         let (mut retries, mut ended) = (0, None);
         loop {
-            match heard.recv_timeout(Duration::from_secs(5)).unwrap() {
+            match heard.recv_timeout(Duration::from_secs(5)).unwrap().1 {
                 Event::Retry { why, .. } if why.contains("Request blocked") => retries += 1,
                 Event::End(why) => ended = Some(why),
                 Event::Done(id) if id == job => break,

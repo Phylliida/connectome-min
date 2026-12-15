@@ -3192,6 +3192,59 @@ def contexted(tls, ca) -> str:
         mock.shutdown()
 
 
+def tiled(tls, ca) -> str:
+    """One stream follows six fully independent sessions. Layouts are shared across pages."""
+    port, root, mock_port = free_port(), tempfile.mkdtemp(), free_port()
+    mock = serve(mock_port, tls)
+    app = launch(root, port, ca)
+    try:
+        configure(root, f'https://localhost:{mock_port}', WINDOW, 1948, 487)
+        names = [f'chat{i}' for i in range(6)]
+        for name in names:
+            call(port, '/api/sessions', {'name': name})
+            call(port, f'/api/s/{name}/draft', {'text': f'draft {name}'})
+        rows = [{'axis': 'x', 'sizes': [1, 2, 1], 'items': [{'session': n} for n in group]} for group in (names[:3], names[3:])]
+        new = {'revision': 0, 'layouts': [{'name': 'Desk', 'root': {'axis': 'y', 'sizes': [1, 1], 'items': rows}}]}
+        saved = call(port, '/api/tiles', new)
+        if saved != {**new, 'revision': 1} or saved != call(port, '/api/tiles'):
+            raise SystemExit(f'the saved layout changed: {saved}')
+        for route, bad in [('tiles', new), ('tiles', {**saved, 'layouts': [{'name': 'bad', 'root': {'session': '../x'}}]}),
+                           ('tiles/stream', {'sessions': ['../x']}), ('tiles/stream', {'sessions': names * 2})]:
+            try:
+                call(port, f'/api/{route}', bad)
+                raise SystemExit(f'{route} accepted {bad}')
+            except urllib.error.HTTPError as e:
+                if e.code != 400: raise
+        request = urllib.request.Request(f'http://127.0.0.1:{port}/api/tiles/stream', data=json.dumps({'sessions': names}).encode(), headers={'x-connectome': '1'})
+        with urllib.request.urlopen(request, timeout=10) as stream:
+            def take():
+                line = stream.readline()
+                if not line.strip(): raise SystemExit('tile stream stalled or closed')
+                return json.loads(line)
+            for expected in names:
+                name, event = take()
+                if name != expected or event['state']['draft'] != f'draft {expected}':
+                    raise SystemExit(f'wrong initial tile {name}: {event}')
+            for name in names:
+                call(port, f'/api/s/{name}/say', {'text': 'echo reply for ' + name})
+            received = {name: [] for name in names}
+            settled = set()
+            while len(settled) < len(names):
+                name, event = take()
+                if 'message' in event: received[name].append(event['message'])
+                if 'state' in event:
+                    messages = received[name]
+                    if words(messages[-1]).strip() != f'reply for {name}' or messages != call(port, f'/api/s/{name}/messages'):
+                        raise SystemExit(f'{name}: wrong messages on the tile stream: {messages}')
+                    settled.add(name)
+        if any(call(port, '/api/status', {}).get(n) != 'unseen' for n in names):
+            raise SystemExit('following tiles marked sessions as seen')
+        return 'six sessions, one stream, separate messages and drafts'
+    finally:
+        app.terminate()
+        mock.shutdown()
+
+
 def part(name, run, done):
     """A part of the test in a process group of its own, which its apps and their servers join, so
     that killing the group stops them all: (name, its summary or None, why it failed or None, counts)."""
@@ -3218,7 +3271,7 @@ def main(turns=60):
     done, baseline = forked.Queue(), forked.Queue()
     parts = {'chat': lambda: chatted(turns, (cert, key), ca, baseline), 'tools': lambda: tooled((cert, key), ca, baseline), 'large': lambda: streamed_large((cert, key), ca),
              'companion': lambda: accompanied((cert, key), ca), 'lifted': lambda: lifted((cert, key), ca), 'channels': lambda: channeled((cert, key), ca),
-             'boards': lambda: boarded((cert, key), ca), 'gateway': lambda: gatewayed((cert, key), ca),
+             'tiles': lambda: tiled((cert, key), ca), 'boards': lambda: boarded((cert, key), ca), 'gateway': lambda: gatewayed((cert, key), ca),
              'claude': lambda: clauded((cert, key), ca), 'fold': lambda: folded((cert, key), ca), 'spliced': lambda: spliced((cert, key), ca),
              'moved': lambda: moved((cert, key), ca), 'queued': lambda: queued((cert, key), ca), 'progress': lambda: progressed((cert, key), ca), 'context': lambda: contexted((cert, key), ca), 'attached': lambda: attached((cert, key), ca), 'scheduled': lambda: scheduled((cert, key), ca)}
     running = [forked.Process(target=part, args=(name, run, done)) for name, run in parts.items()]
@@ -3245,7 +3298,7 @@ def main(turns=60):
         print(failure)
         return 1
     print(f'{totals["chat"]} chat turns and {totals["memory"]} memory requests; {summaries["chat"]}; {totals["bytes"] // 1024} KB of requests streamed '
-          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}; {summaries["attached"]}; {summaries["scheduled"]}')
+          f'(largest {totals["largest"] // 1024} KB); {summaries["tools"]}; {summaries["large"]}; {summaries["companion"]}; {summaries["lifted"]}; {summaries["channels"]}; {summaries["boards"]}; {summaries["tiles"]}; {summaries["gateway"]}; {summaries["claude"]}; {summaries["fold"]}; {summaries["spliced"]}; {summaries["moved"]}; {summaries["queued"]}; {summaries["progress"]}; {summaries["context"]}; {summaries["attached"]}; {summaries["scheduled"]}')
     return 0
 
 

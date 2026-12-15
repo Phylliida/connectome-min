@@ -28,6 +28,7 @@ pub enum Routed {
     Sandbox(Value, Sender<Result<Settings, String>>),
     Search(Value, Sender<Result<Settings, String>>),
     Linked(Value, Sender<Result<Settings, String>>),
+    Tiles(Value, Sender<Result<Value, String>>),
     Statuses(Sender<Value>),
     Seen(String),
     Draft(String, String, Sender<Result<(), String>>),
@@ -85,7 +86,7 @@ pub enum Msg {
     Ended(Sender<bool>),
     /// A page that follows the session from now on, answered once it does: it hears the turn running
     /// so far first.
-    Follow(Sender<Event>, Sender<()>),
+    Follow(Follower, Sender<()>),
     /// A page's answer whether call `id` may run: allow, always (its tool, from then on) or deny; or,
     /// for Claude Code's questions (AskUserQuestion), answer, with what the user `given`: {answers,
     /// annotations}.
@@ -130,6 +131,14 @@ pub struct Asking {
     pub input: Value,
     #[serde(skip_serializing_if = "Option::is_none")] pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub why: Option<String>,
+}
+
+/// One connection can follow several sessions. Each sends its events tagged with its index on that
+/// connection; the request thread handles them in the same order as for a single session.
+pub struct Follower { pub index: usize, pub events: Sender<(usize, Event)> }
+
+impl Follower {
+    fn send(&self, event: Event) -> Result<(), SendError<(usize, Event)>> { self.events.send((self.index, event)) }
 }
 
 /// What a page following a session hears, a JSON object a line, its one field the event's name. Its
@@ -226,6 +235,7 @@ pub fn hub(app: &'static App, inbox: Receiver<Routed>) {
             Routed::Sandbox(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.sandbox(&v)))),
             Routed::Search(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.searching(&v)))),
             Routed::Linked(v, reply) => drop(reply.send(settings::change_global(&app.settings_path(), |all: &mut Settings| all.linking(&v)))),
+            Routed::Tiles(v, reply) => drop(reply.send(crate::tiles::save(app, v))),
             Routed::Seen(name) => { // the user has seen the session as it is now (ROOT/.seen/NAME.json), unless it isn't one
                 if crate::api::named(&name) && app.root.join(&name).is_dir() {
                     // one whose log can't be read is seen as empty: the listing shows it as broken
@@ -354,7 +364,7 @@ struct Live {
     idle: bool,
     queued: VecDeque<Queued>,
     handed: VecDeque<Queued>, // the user's messages a turn that takes them as it runs has, not yet taken in
-    pages: Vec<Sender<Event>>,
+    pages: Vec<Follower>,
     turn: Option<Turn>,
     last_turn: LastTurn,
     awaiting: Option<Sender<Heard>>, // a call waiting for what the partner tells it next

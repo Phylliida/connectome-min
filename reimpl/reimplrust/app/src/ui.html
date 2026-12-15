@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connectome</title>
 <script src="/libs.js"></script>
+<script src="/tiles.js"></script>
 <link rel="stylesheet" href="/katex.css">
 <style>
 :root {
@@ -336,6 +337,81 @@ pre#detail { white-space: pre-wrap; background: var(--panel); border: 1px solid 
   #chat, #memory { grid-column: auto; }
   #chat { height: 80vh; }
 }
+/* Tiles (tiles.js). Only the name takes the status color; the frames stay quiet. */
+main.tiled { display: flex; flex-direction: column; height: 100dvh; }
+.tiled nav, .tile header, #tile-picker header, .tile footer, .tile-tabs { display: flex; align-items: center; gap: 5px; }
+.tiled nav { border-bottom: 1px solid var(--line); padding: 8px 12px; font-size: 13px; }
+.tiled nav input { width: min(30vw, 215px); margin-right: auto; }
+.tiled .icon, .tile-tabs button, .tile header button, .tile footer button { background: none; border-color: transparent; padding: 5px; }
+.tiled .icon { color: var(--muted); }
+.tiled button:hover, .tile-tabs button[aria-pressed=true] { background: var(--line); color: var(--ink); }
+.tiled nav button, .tile-tabs { white-space: nowrap; }
+.tile-tabs { overflow-x: auto; scrollbar-width: thin; }
+.tile-tabs button { display: flex; align-items: center; gap: 7px; padding: 6px 11px; }
+.tile-tabs svg { width: 18px; height: 16px; }
+.tile-space, .tile-tip { margin-right: auto; color: var(--muted); }
+.tiled .tile-save { background: var(--ink); color: var(--bg); }
+.tiled .working { color: var(--accent); }
+.tiled .asking { color: var(--asking); }
+.tiled .unseen { color: var(--tail); }
+.tiled .failed { color: var(--failed); }
+.tile-desk { position: relative; flex: 1; overflow: auto; padding: 5px; background: color-mix(in srgb, var(--bg) 95%, black); }
+.tile-desk > div { display: grid; height: 100%; }
+.tile-split { display: grid; min-width: 0; min-height: 0; }
+.tile-grab { position: relative; touch-action: none; }
+.tile-grab::after { content: ''; position: absolute; inset: 3px; border-radius: 6px; background: var(--muted); opacity: .6; }
+.tile-grab:hover::after { opacity: 1; }
+.tile-grab.x { cursor: col-resize; }
+.tile-grab.y { cursor: row-resize; }
+.tile { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--bg); }
+.tile:focus-within { border-color: var(--muted); }
+.tile header, .tile footer { background: var(--panel); font-size: 13px; padding: 1px 5px; flex: none; }
+.tile header { border-bottom: 1px solid var(--line); gap: 0; }
+.tile-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.tile header small, #tile-picker header button, .tile-options small { margin-left: auto; color: var(--muted); }
+.tile header svg, .tile footer svg { width: 15px; height: 15px; }
+.tile-chat { flex: 1; min-height: 0; container-type: size; }
+.tile .tile-pick { margin: auto; border: 1px dashed var(--muted); font-size: 13px; }
+.tile footer { border-top: 1px solid var(--line); justify-content: center; }
+.tile footer button { display: flex; gap: 4px; align-items: center; font-size: 12px; }
+/* Keep other chats mounted while expanded, with their drafts, scroll positions and subscriptions. */
+.tile-desk.solo { overflow: hidden; }
+.tile-desk.solo > div { min-width: 0 !important; min-height: 0 !important; }
+.tile-desk.solo .tile-split { display: contents; }
+.tile-desk.solo .tile:not(.expanded), .tile-desk.solo .tile-split > div:not(.tile-split) { display: none; }
+#tile-picker { width: min(380px, 96vw); }
+#tile-picker header { margin-bottom: 12px; }
+.tile-options { max-height: 52vh; overflow-y: auto; margin: 8px 0; }
+.tile-options button { display: flex; width: 100%; background: none; border-color: transparent; gap: 8px; align-items: baseline; }
+.tile-options span { overflow-wrap: anywhere; text-align: left; }
+.tile-options small { flex: none; }
+.tile-choices { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin: 12px 0; }
+.tile-choices button { padding: 6px 0; font-size: 12px; }
+#tile-picker > button { font-size: 13px; }
+#tile-picker svg { width: 16px; height: 16px; vertical-align: middle; }
+@media (max-width: 840px) {
+  .tiled nav { flex-wrap: wrap; padding: 5px; }
+  .tile-tabs { order: 1; width: 100%; }
+  .tile-tip { display: none; }
+}
+/* Inside each tile: reuse the ordinary conversation, compacting its controls instead of hiding them. */
+:host main { display: flex; height: 100%; }
+:host #chat { height: 100%; width: 100%; min-height: 0; }
+:host #log { padding: 8px; overscroll-behavior: contain; }
+:host #status { min-height: 0; max-height: 22cqh; overflow: auto; padding: 0 8px 4px; }
+:host #queued { max-height: 28cqh; overflow-y: auto; padding: 0 7px 4px; }
+:host #say { padding: 5px; gap: 4px; }
+:host #text { max-height: 40cqh; min-height: 34px; min-width: 0; padding: 6px; }
+:host #say .icon { padding: 2px 5px; }
+:host #say #halves { flex-direction: row; }
+:host #say .icon svg { width: 16px; height: 16px; }
+@container (max-width: 390px) {
+  :host #chat { font-size: 13px; }
+  :host #say .icon { padding: 2px; }
+  :host #say .icon svg { width: 14px; height: 14px; }
+  :host #log { padding: 4px; }
+  :host .ask { flex-wrap: wrap; }
+}
 </style>
 </head>
 <body>
@@ -346,73 +422,6 @@ pre#detail { white-space: pre-wrap; background: var(--panel); border: 1px solid 
 // of the page a component, a function of what the page shows, written with htm.
 const { h, render, Component } = preact;
 const html = htm.bind(h);
-const opened = () => decodeURIComponent(location.hash.slice(1));     // what the page shows: a session's name, or c: and a channel's
-const channel = () => opened().startsWith('c:') ? opened().slice(2) : null;   // the channel the page shows, if it shows one
-const board = () => opened().startsWith('b:') ? opened().slice(2) : null;     // the board the page shows, if it shows one
-const current = () => channel() == null && board() == null ? opened() : '';   // the session the page shows, if it shows one
-
-let state = null;   // the session as the server has it (a global the browser tests read)
-const page = {
-  linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
-  status: {},                             // each session not settled, by name, and what it's doing: working, or asking the user (GET /api/status)
-  calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
-  sessions: [], providers: [], presets: {}, channels: [], boards: [],
-  transcription: {},                      // whether the transcription (Record) has a key: {key}
-  sandbox: { ro: [], rw: [], network: true },   // what a sandboxed command sees besides its workspace (settings.json's sandbox)
-  search: null,                           // what web_search asks: a SearXNG server's address, a ChatGPT account's provider, or nothing
-  folders: [],                            // the folders a workspace path being typed can go on to (offer)
-  board: null,                            // the board the page shows, as the server last read it (refresh)
-  task: null,                             // the task open in its dialog: {file, data (as the server last read it), error}
-  messages: [],                           // the log's messages the page has, oldest first
-  posts: [],                              // the channel's posts the page has, oldest first
-  live: null,                             // the turn running, as the page hears it (follow)
-  error: null,                            // why what the page last did failed
-  broken: null,                           // why the session's files can't be read as they are
-  reconnecting: null,                     // session whose browser stream is reconnecting
-  notes: { session: '', about: '' },     // under the session form, and a channel's or board's description: saved, or why not
-  picked: null,                           // the provider chosen on the session form, until it starts again
-  creating: null,                         // the new-session dialog, while it's open: {workspace chosen, error}
-  editing: null,                          // the queued message being edited in place, by its number
-  settings: null,                         // the settings dialog, while it's open: {tab, notes: under each provider's card, by provider ('' the new one's), made: providers added,
-                                          //   preset: the preset shown, picked: the provider chosen on its form, note: under it}
-  accompanying: null,                     // the dialog that makes the session's companion, while it's open: {error}
-  detail: '',                             // the memory or chunk the pyramid last showed, in the session open
-  folded: new Set(),                      // the workspaces whose groups are folded, kept in this browser
-  recent: null,                           // how many of the recent sessions show, past RECENT once More is clicked
-  preset: 'default',                      // the preset the last session made here started from, the new-session dialog's default, kept in this browser
-  collapsed: new Set(),                   // boards' columns collapsed to their headers, as board/column, kept in this browser
-  dragging: null,                         // what's dragged on the board: a task {file, from} or a column {column}
-  over: null,                             // the column it's dragged over, and where it would go: {column, side: into, before or after}
-  panels: { left: true, right: true },    // which sides show, kept in this browser
-  scroll: false,                          // whether the next draw takes the log to its end, wherever it's scrolled to
-  keep: null,                             // the log's height, which the next draw adds what it puts above to (earlier messages, at its very top)
-  earlier: null,                          // 'loading' while a page of the log's earlier messages loads
-};
-let stream = null;   // aborts the stream the page follows its session on
-
-// the page drawn again from what it shows: at once (draw, after what the user does), or at most once a
-// frame however fast it changes (redraw, as a turn streams). The log keeps to its end as it grows while
-// the user is there (or near it), and stays where they scrolled to otherwise; opening a session or
-// sending a message takes it there (page.scroll). Earlier messages put above the view leave it where
-// it was, even mid-scroll: the browser keeps what's in view in place (scroll anchoring), except at the
-// log's very top, where the draw does (page.keep).
-let frame = null;
-function draw() {
-  cancelAnimationFrame(frame);
-  frame = null;
-  const log = document.getElementById('log');
-  const following = page.scroll || (log && log.scrollHeight - log.scrollTop - log.clientHeight < 48);
-  const main = document.querySelector('main');
-  main.classList.toggle('left-closed', !page.panels.left);
-  main.classList.toggle('right-closed', !page.panels.right);
-  render(html`<${App} />`, main);
-  const drawn = document.getElementById('log');   // none, on a board
-  if (drawn && page.keep != null) drawn.scrollTop = drawn.scrollHeight - page.keep;
-  else if (drawn && following) drawn.scrollTop = drawn.scrollHeight;
-  [page.scroll, page.keep] = [false, null];
-}
-const redraw = () => frame ??= requestAnimationFrame(draw);
-
 // a POST as this server takes it: only its own page sends the header
 const post = (body, signal) => ({ method: 'POST', headers: { 'x-connectome': '1' }, body: JSON.stringify(body), signal });
 
@@ -463,6 +472,103 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => node.tagName === 'A' && n
 
 function escape(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
+// the message box's text kept as its session's draft (draft.json), saved as it's typed: one save at a
+// time, then the newest text of each session that changed meanwhile, so a save never lands after a
+// newer one and fast typing makes few
+const drafts = new Map();   // the text to save next, by session
+let draftSaving = false;
+async function writeDraft(name, text, failed) {
+  drafts.set(name, {text, failed});
+  if (draftSaving) return;
+  draftSaving = true;
+  while (drafts.size) {
+    const [next, {text: saving, failed: report}] = drafts.entries().next().value;
+    try { await api(`/api/s/${next}/draft`, { text: saving }); } catch (err) { report(err); }
+    if (drafts.get(next)?.text === saving) drafts.delete(next);
+    else { // let other sessions go before a newer edit of this one
+      const pending = drafts.get(next);
+      drafts.delete(next);
+      drafts.set(next, pending);
+    }
+  }
+  draftSaving = false;
+}
+
+// A single chat and each tile use the same controls and event handlers. Each gets a private page,
+// state and DOM root, so e.g. two simultaneous approvals or drafts cannot address the wrong session.
+const recentSessions = (sessions) => [...sessions].sort((a, b) => b.modified - a.modified);
+function createView(tile = null) {
+const root = tile?.root ?? document;
+const opened = () => tile ? tile.name : decodeURIComponent(location.hash.slice(1));     // what the page shows: a session's name, or c: and a channel's
+const channel = () => opened().startsWith('c:') ? opened().slice(2) : null;   // the channel the page shows, if it shows one
+const board = () => opened().startsWith('b:') ? opened().slice(2) : null;     // the board the page shows, if it shows one
+const tiling = () => !tile && opened().startsWith('tiles:');
+const current = () => !tiling() && channel() == null && board() == null ? opened() : '';   // the session the page shows, if it shows one
+
+let state = null;   // the session as the server has it (a global the browser tests read)
+const page = {
+  linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
+  status: {},                             // each session not settled, by name, and what it's doing: working, or asking the user (GET /api/status)
+  calendar: null,                         // the timer's calendar, while it's open: {month: its first day, day: the day shown, by its key}
+  sessions: [], providers: [], presets: {}, channels: [], boards: [],
+  transcription: {},                      // whether the transcription (Record) has a key: {key}
+  sandbox: { ro: [], rw: [], network: true },   // what a sandboxed command sees besides its workspace (settings.json's sandbox)
+  search: null,                           // what web_search asks: a SearXNG server's address, a ChatGPT account's provider, or nothing
+  folders: [],                            // the folders a workspace path being typed can go on to (offer)
+  board: null,                            // the board the page shows, as the server last read it (refresh)
+  task: null,                             // the task open in its dialog: {file, data (as the server last read it), error}
+  messages: [],                           // the log's messages the page has, oldest first
+  posts: [],                              // the channel's posts the page has, oldest first
+  live: null,                             // the turn running, as the page hears it (follow)
+  error: null,                            // why what the page last did failed
+  broken: null,                           // why the session's files can't be read as they are
+  reconnecting: null,                     // session whose browser stream is reconnecting
+  notes: { session: '', about: '' },     // under the session form, and a channel's or board's description: saved, or why not
+  picked: null,                           // the provider chosen on the session form, until it starts again
+  creating: null,                         // the new-session dialog, while it's open: {workspace chosen, error}
+  editing: null,                          // the queued message being edited in place, by its number
+  settings: null,                         // the settings dialog, while it's open: {tab, notes: under each provider's card, by provider ('' the new one's), made: providers added,
+                                          //   preset: the preset shown, picked: the provider chosen on its form, note: under it}
+  accompanying: null,                     // the dialog that makes the session's companion, while it's open: {error}
+  detail: '',                             // the memory or chunk the pyramid last showed, in the session open
+  folded: new Set(),                      // the workspaces whose groups are folded, kept in this browser
+  recent: null,                           // how many of the recent sessions show, past RECENT once More is clicked
+  preset: 'default',                      // the preset the last session made here started from, the new-session dialog's default, kept in this browser
+  collapsed: new Set(),                   // boards' columns collapsed to their headers, as board/column, kept in this browser
+  dragging: null,                         // what's dragged on the board: a task {file, from} or a column {column}
+  over: null,                             // the column it's dragged over, and where it would go: {column, side: into, before or after}
+  panels: { left: true, right: true },    // which sides show, kept in this browser
+  scroll: false,                          // whether the next draw takes the log to its end, wherever it's scrolled to
+  keep: null,                             // the log's height, which the next draw adds what it puts above to (earlier messages, at its very top)
+  earlier: null,                          // 'loading' while a page of the log's earlier messages loads
+};
+let stream = null;   // aborts the stream the page follows its session on
+
+// the page drawn again from what it shows: at once (draw, after what the user does), or at most once a
+// frame however fast it changes (redraw, as a turn streams). The log keeps to its end as it grows while
+// the user is there (or near it), and stays where they scrolled to otherwise; opening a session or
+// sending a message takes it there (page.scroll). Earlier messages put above the view leave it where
+// it was, even mid-scroll: the browser keeps what's in view in place (scroll anchoring), except at the
+// log's very top, where the draw does (page.keep).
+let frame = null, disposed = false;
+function draw() {
+  if (disposed) return;
+  cancelAnimationFrame(frame);
+  frame = null;
+  const log = root.getElementById('log');
+  const following = page.scroll || (log && log.scrollHeight - log.scrollTop - log.clientHeight < 48);
+  const main = root.querySelector('main');
+  main.classList.toggle('tiled', tiling());
+  main.classList.toggle('left-closed', !page.panels.left);
+  main.classList.toggle('right-closed', !page.panels.right);
+  render(html`<${App} />`, main);
+  const drawn = root.getElementById('log');   // none, on a board
+  if (drawn && page.keep != null) drawn.scrollTop = drawn.scrollHeight - page.keep;
+  else if (drawn && following) drawn.scrollTop = drawn.scrollHeight;
+  [page.scroll, page.keep] = [false, null];
+}
+const redraw = () => frame ??= requestAnimationFrame(draw);
+
 // the line under the chat: what the turn the page follows waits for (its phase), else what failed or
 // keeps the session from running. A call running says its tool (message, the partner it talks with),
 // and a request tried again says why.
@@ -501,11 +607,16 @@ function Tab({ side, what }) {
 }
 
 const App = () => {
+  if (tiling()) return html`<${tiles.View} />`;
   const [line, warn] = status(), c = channel(), b = board();
   return html`
-    <aside hidden=${!page.panels.left}>
+    ${!tile && html`<aside hidden=${!page.panels.left}>
       <div class="top">
         <button id="new-session" class="new" onClick=${creating}>New session</button>
+        <button id="open-tiles" class="icon" title="Tiles" aria-label="Tiles" onClick=${() => {
+          if (recording) return fail(new Error('Finish recording before opening Tiles.'));
+          location.hash = 'tiles:' + opened();
+        }}>${tileIcon()}</button>
         <button id="open-settings" class="icon" title="Settings: providers, presets and transcription" aria-label="Settings" onClick=${() => opening()}>${ICONS.gear()}</button>
       </div>
       <${Timer} />
@@ -516,17 +627,17 @@ const App = () => {
       <${Channels} />
       <h2 class="with-button">Boards <button id="new-board" class="add" title="New board" aria-label="New board" onClick=${makeBoard}>+</button></h2>
       <${Boards} />
-    </aside>
+    </aside>`}
     <section id="chat">
-      <${Tab} side="left" what="the sessions, channels and boards" />
-      <${Tab} side="right" what=${b != null ? 'the board\'s description and members' : c != null ? 'the channel\'s members' : 'the session\'s settings and memory'} />
+      ${!tile && html`<${Tab} side="left" what="the sessions, channels and boards" />
+      <${Tab} side="right" what=${b != null ? 'the board\'s description and members' : c != null ? 'the channel\'s members' : 'the session\'s settings and memory'} />`}
       ${b != null ? html`<${BoardView} />` : c != null ? html`<${Posts} />` : html`<${Log} />`}
       <div id="status" class=${warn ? 'warn' : ''}>${line}</div>
       ${b == null && c == null && html`<${QueuedList} />`}
       <${Recording} />
       ${b != null ? null : c != null ? html`<${PostForm} key=${c} />` : html`<${SayForm} key=${current()} />`}
     </section>
-    <aside id="memory" hidden=${!page.panels.right}>
+    ${!tile && html`<aside id="memory" hidden=${!page.panels.right}>
       ${b != null ? html`<h2>${b}</h2><${BoardPanel} />` : c != null ? html`<h2>#${c}</h2><${ChannelAbout} /><${Members} />` : html`
       <h2 class="with-button">Session <a class="button add" id="export" href=${'/api/s/' + current() + '/export'} download=${current() + '.connectome.jsonl'}
         title="Download the session as one file, its whole history and memories (a fork's too), which New session imports on another server">Export</a></h2>
@@ -548,7 +659,7 @@ const App = () => {
     ${page.settings && html`<${Settings} />`}
     ${page.calendar && html`<${Calendar} />`}
     ${page.accompanying && html`<${Accompany} />`}
-    ${page.task && html`<${TaskDialog} />`}`;
+    ${page.task && html`<${TaskDialog} />`}`}`;
 };
 
 // what each session is doing (POST /api/status), asked every STATUS_EVERY while this tab is visible,
@@ -564,7 +675,7 @@ async function loadStatus(left = null) {
   if (statusing) { statusAgain = true; return; }
   statusing = true;
   try {
-    [statusShown, left, statusLeft] = [current() || null, statusLeft, null];
+    [statusShown, left, statusLeft] = [(tiling() ? tiles.focused() : current()) || null, statusLeft, null];
     const now = await api('/api/status', { viewing: statusShown, left });
     if (JSON.stringify(now) !== JSON.stringify(page.status)) { page.status = now; redraw(); }
   } catch { /* the server's away: the colors stay as they were until it answers */ }
@@ -573,13 +684,6 @@ async function loadStatus(left = null) {
     if (statusAgain) { statusAgain = false; loadStatus(); }
   }
 }
-setInterval(loadStatus, STATUS_EVERY);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') return loadStatus();
-  if (statusShown) fetch('/api/status', { ...post({ left: statusShown }), keepalive: true }).catch(() => {});   // seen as the tab goes
-});
-window.addEventListener('hashchange', () => { const left = statusShown; setTimeout(() => loadStatus(left)); });   // once the page shows the session it opened
-
 // the sessions: the most recently changed first, from every workspace, RECENT at a time (More shows
 // RECENT more); then grouped by workspace (those without one last), a companion in its session's
 const RECENT = 10;
@@ -598,7 +702,7 @@ const sessionLink = (s, depth, more = '') => html`<a key=${s.name} href="#${s.na
 // the sessions from every workspace, the most recently changed first, each with its workspace and when;
 // folded as a group is (its key ':recent', which no workspace's path is)
 function Recent() {
-  const shown = page.recent ?? RECENT, sorted = [...page.sessions].sort((a, b) => b.modified - a.modified);
+  const shown = page.recent ?? RECENT, sorted = recentSessions(page.sessions);
   const where = (s) => s.workspace ? ' · ' + s.workspace.split(/[\\/]/).filter(Boolean).pop() : '';
   return html`<details class="group" id="recent" open=${!page.folded.has(':recent')} onToggle=${(e) => fold(':recent', !e.currentTarget.open)}>
     <summary><b>Recent</b></summary>
@@ -1569,13 +1673,13 @@ function SayForm() {
     }
   };
   return html`<form id="say" onSubmit=${say}>
-    <textarea id="text" name="text" placeholder="Message (Enter sends, Shift+Enter for a new line)" onKeyDown=${enters} onInput=${(e) => { fit(e.target); saveDraft(current(), e.target.value); }}></textarea>
+    <textarea id="text" name="text" rows=${tile ? 1 : 2} aria-label="Message" placeholder=${tile ? "Message" : "Message (Enter sends, Shift+Enter for a new line)"} onKeyDown=${enters} onInput=${(e) => { fit(e.target); saveDraft(current(), e.target.value); }}></textarea>
     <button class="icon send" title="Send (Enter)" aria-label="Send">${ICONS.send()}</button>
     <button type="button" id="continue" class="icon" title="Let the model go on, without a message" aria-label="Continue" onClick=${() => turn(null)}>${ICONS.go()}</button>
     <div id="halves">
       <button type="button" id="record" class=${recording ? 'icon on' : 'icon'} aria-pressed=${!!recording} disabled=${recording?.phase === 'stopping'} onClick=${record}
         title=${recording ? 'Stop recording' : 'Record: what the microphone hears goes into the message box as it\'s heard, never sent'} aria-label=${recording ? 'Stop recording' : 'Record'}>${ICONS.mic()}</button>
-      <button type="button" id="attach" class=${page.uploading ? 'icon on' : 'icon'} disabled=${!state?.settings?.workspace || !!page.uploading} onClick=${() => document.getElementById('files').click()}
+      <button type="button" id="attach" class=${page.uploading ? 'icon on' : 'icon'} disabled=${!state?.settings?.workspace || !!page.uploading} onClick=${() => root.getElementById('files').click()}
         title=${!state?.settings?.workspace ? 'Attach: the session needs a workspace to upload into' : page.uploading ? `Uploading ${page.uploading}…` : 'Attach: files go into the workspace\'s uploads folder, and the message box says where'} aria-label="Attach">${ICONS.clip()}</button>
       <input type="file" id="files" multiple hidden onChange=${attach} />
     </div>
@@ -1586,7 +1690,7 @@ function SayForm() {
 // the message box as tall as what's in it (to half the window, then it scrolls), its buttons with it;
 // the log, if it was at its end, stays there as the box takes its room
 function fit(box) {
-  const log = document.getElementById('log'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  const log = root.getElementById('log'), end = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   box.style.height = 'auto';
   box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;   // its borders too
   if (end) log.scrollTop = log.scrollHeight;
@@ -1889,24 +1993,12 @@ const until = (at) => {
   return minutes < 1 ? 'now' : 'in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`);
 };
 const ago = (at) => { const minutes = Math.round((Date.now() / 1000 - at) / 60); return minutes < 1 ? 'just now' : minutes < 120 ? `${minutes} min ago` : minutes < 2880 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`; };
-setInterval(() => state?.limits && draw(), 30000);   // the limits' countdowns go on between events
-setInterval(() => page.live?.memory && page.live.phase === 'forming' && redraw(), 1000);   // and a memory's clock
-setInterval(() => document.visibilityState === 'visible' && listSessions().catch(() => {}), 20000);   // other sessions' changes, for Recent and the order
 // the timer (activity.rs). While the user does something on the page, it pings the server, at most
 // every PING ms; the server stamps each ping and gives back the stretches worked (each ping counting
 // until the next, at most the window). Here they're split at local midnights, so a day is the user's
 // own however long its clocks make it. A work week starts on Saturday, Thursday and Friday its days off.
 const PING = 15000, OFF_DAYS = [4, 5];   // Thursday and Friday
 let pinged = 0;
-// not 'scroll': the page scrolls itself as a session's output comes, with no one there; a user's scroll
-// is a wheel, a key, a drag on the scrollbar (pointerdown) or a touch, which ping
-for (const kind of ['keydown', 'pointerdown', 'wheel', 'touchstart']) {
-  window.addEventListener(kind, () => {
-    if (document.visibilityState !== 'visible' || Date.now() - pinged < PING) return;
-    pinged = Date.now();
-    fetch('/api/activity', post({ session: current() || null })).then(() => loadTimer()).catch(() => {});   // the session it's in, which may not be coding
-  }, { capture: true, passive: true });
-}
 // a local day's first millisecond, and the next day's; a day's key, YYYY-MM-DD; a work week's first day
 const dayStart = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 const nextDay = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(); };
@@ -1958,7 +2050,6 @@ async function loadTimer() {
   })();
   return timing;
 }
-setInterval(() => document.visibilityState === 'visible' && loadTimer(), 60000);   // a stretch's end shows though nothing's done
 function Timer() {
   if (!timer.week) return null;
   const week = [...timer.week.values()].reduce((sum, pieces) => sum + worked(pieces), 0), today = worked(timer.week.get(dayKey(timer.now || Date.now())));
@@ -2155,7 +2246,6 @@ function UsagePanel({dashboard = false}) {
   </div>`;
 }
 
-setInterval(() => document.visibilityState === 'visible' && showingUsage() && loadUsage(), 60000);
 
 // the session's numbers, and its tools, a click on one toggling whether the session always allows it
 function Stats() {
@@ -2587,9 +2677,10 @@ const PCM = `registerProcessor('pcm', class extends AudioWorkletProcessor {
 // says so); or the one there is stopped
 async function record() {
   if (recording) return stopRecording();
-  if (!page.transcription.key) return opening('transcription');
+  if (tile) page.transcription = tile.parent.transcription;
+  if (!page.transcription.key) return tile ? fail(new Error('Set up Record in Settings → Transcription first.')) : opening('transcription');
   if (!navigator.mediaDevices) return fail(new Error('This browser gives the microphone only to a secure page: open this one over HTTPS (connectome-web --https ADDR, README.md).'));
-  const rec = recording = { session: current(), draft: document.getElementById('text').value, phase: 'connecting', queue: [], seq: 0,
+  const rec = recording = { session: current(), draft: root.getElementById('text').value, phase: 'connecting', queue: [], seq: 0,
     partial: '', warning: '', error: null, speaker: null, fresh: true, glued: false, since: performance.now(), clock: setInterval(draw, 1000),
     audio: new AudioContext() };   // made at the click: a browser holds back audio a page starts on its own
   draw();
@@ -2697,9 +2788,9 @@ function hear(rec, results) {
     rec.glued = ['next', 'both'].includes(r.attaches_to);
   }
   saveDraft(rec.session, text);
-  const box = current() === rec.session && document.getElementById('text');
+  const box = current() === rec.session && root.getElementById('text');
   if (!box) return;
-  const [start, end, typing] = [box.selectionStart, box.selectionEnd, document.activeElement === box];
+  const [start, end, typing] = [box.selectionStart, box.selectionEnd, root.activeElement === box];
   box.value = text;
   fit(box);
   if (typing) box.setSelectionRange(start, end); else box.scrollTop = box.scrollHeight;   // where the user is, or the newest
@@ -2716,8 +2807,8 @@ async function attach(e) {
     try {
       const v = await (await fetch(`/api/s/${name}/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'x-connectome': '1' }, body: file })).json();
       if (v?.error) throw new Error(`${file.name}: ${v.error}`);
-      const box = current() === name && document.getElementById('text'), line = `[attached ${v.path}]`;
-      const text = box ? box.value : drafts.get(name) ?? (await api(`/api/s/${name}`)).draft ?? '';   // the page has gone to another session: its draft as kept
+      const box = !disposed && current() === name && root.getElementById('text'), line = `[attached ${v.path}]`;
+      const text = box ? box.value : drafts.get(name)?.text ?? (await api(`/api/s/${name}`)).draft ?? '';   // the page has gone to another session: its draft as kept
       const joined = text.trimEnd() + (text.trim() ? '\n' : '') + line;
       saveDraft(name, joined);
       if (box) { box.value = joined; fit(box); }
@@ -2763,7 +2854,7 @@ async function earlier() {
   try {
     const got = await api(`/api/s/${name}/messages?to=${first}`);
     if (name === current() && page.messages[0]?.id === first) {
-      const log = document.getElementById('log');
+      const log = root.getElementById('log');
       [page.keep, page.messages] = [log.scrollTop < 1 ? log.scrollHeight : null, [...got, ...page.messages]];
     }
   } catch (err) { fail(err); }
@@ -2771,31 +2862,19 @@ async function earlier() {
   draw();
 }
 
-// the message box's text kept as its session's draft (draft.json), saved as it's typed: one save at a
-// time, then the newest text of each session that changed meanwhile, so a save never lands after a
-// newer one and fast typing makes few
-const drafts = new Map();   // the text to save next, by session
-let draftSaving = false;
-async function saveDraft(name, text) {
+function saveDraft(name, text) {
   if (recording?.session === name) recording.draft = text;
-  drafts.set(name, text);
-  if (draftSaving) return;
-  draftSaving = true;
-  while (drafts.size) {
-    const [next, saving] = drafts.entries().next().value;
-    drafts.delete(next);
-    try { await api(`/api/s/${next}/draft`, { text: saving }); } catch (err) { fail(err); }
-  }
-  draftSaving = false;
+  return writeDraft(name, text, fail);
 }
 
 // a session's draft in its message box as the page opens the session, unless the user has typed there
 // already; the recording's, if it's recording into it, as the recording has it (newer than what the
 // server read, while its saves are on their way)
 function restore(text) {
+  text = drafts.get(current())?.text ?? text;
   if (recording?.session === current()) text = recording.draft;
   draw();   // the box drawn now, the session's own (SayForm's key), so it's the one found here
-  const box = document.getElementById('text');
+  const box = root.getElementById('text');
   if (box && !box.value && text) {
     box.value = text;
     fit(box);
@@ -2819,6 +2898,7 @@ function subscribe() {
   stream?.abort();
   stream = null;
   clearInterval(polling);
+  if (tiling()) return tiles.subscribe();
   if (document.hidden) return;
   if (board() != null) {
     refresh();
@@ -2859,7 +2939,7 @@ async function watch(name, signal) {
 // (then running or denied, once answered), running a call, the request tried again, forming memories
 // (each memory's request as it goes: {"memory"}), ended. Its reply streams in below the log
 // until the log has it. A stream that ends unasked (the server restarted) is followed again shortly.
-async function follow(name, signal) {
+function receiver() {
   let caught = [];   // the log's newest messages, until the page has caught up
   // a run of reasoning or of text continues the reply's last part
   const part = (kind) => {
@@ -2881,7 +2961,7 @@ async function follow(name, signal) {
     state: (s) => {
       page.reconnecting = null;
       [state, page.broken] = [s, null];
-      queueUsage();
+      if (!tile) queueUsage();
       if (caught) {
         const next = caught[0]?.id ?? 0, kept = page.messages.filter((m) => m.id < next);
         [page.scroll, page.messages, caught] = [!page.messages.length, kept.at(-1)?.id === next - 1 ? [...kept, ...caught] : caught, null];
@@ -2893,9 +2973,10 @@ async function follow(name, signal) {
     turn: (job) => { [page.live, page.error] = [{ job, phase: 'waiting', reply: null, asked: new Map(), results: [], running: null, retry: null, ended: false, memory: null }, null]; },
     done: () => {
       page.live = null;
-      listSessions();
+      if (tile) tile.finished();
+      else listSessions();
     },
-    spent: (spent) => { state.spent = spent; queueUsage(); },
+    spent: (spent) => { state.spent = spent; if (!tile) queueUsage(); },
     queue: (queued) => {
       if (state) state.queued = queued;
       if (!queued.some((q) => q.id === page.editing)) page.editing = null;   // it went to the model while being edited
@@ -2939,18 +3020,15 @@ async function follow(name, signal) {
       page.error = why;
     },
   };
-  const take = (event) => {
+  return (event) => {
     for (const [field, value] of Object.entries(event)) if (value !== '') (on[field] ?? (page.live && turned[field]))?.(value);
     redraw();
   };
+}
+
+async function follow(name, signal) {
   try {
-    const reader = (await fetch(`/api/s/${name}/stream`, { signal })).body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffered = '';
-    for (let read; !(read = await reader.read()).done;) {
-      const lines = (buffered + read.value).split('\n');
-      buffered = lines.pop();
-      lines.filter((line) => line.trim()).forEach((line) => take(JSON.parse(line)));
-    }
+    await readEvents(`/api/s/${name}/stream`, { signal }, receiver());
   } catch (err) {
     if (err.name === 'AbortError') return;
   }
@@ -2974,6 +3052,44 @@ function grow(part, piece) {
   part.cut = cut;
 }
 
+// A tile gets its events from the one subscription for the layout, not one connection per view.
+if (tile) {
+  draw();
+  const clock = setInterval(() => page.live?.memory && redraw(), 1000);
+  return {
+    receiver,
+    reconnecting() { page.reconnecting = tile.name; redraw(); },
+    dispose() {
+      disposed = true;
+      clearInterval(clock);
+      cancelAnimationFrame(frame);
+      if (recording) endRecording(recording);
+    },
+  };
+}
+Object.defineProperty(window, 'state', {get: () => state});
+const tiles = tileManager({page, redraw, ago, status: loadStatus, titles: STATUS_TITLES, listSessions});
+setInterval(loadStatus, STATUS_EVERY);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') return loadStatus();
+  if (statusShown) fetch('/api/status', { ...post({ left: statusShown }), keepalive: true }).catch(() => {});   // seen as the tab goes
+});
+window.addEventListener('hashchange', () => { const left = statusShown; setTimeout(() => loadStatus(left)); });   // once the page shows the session it opened
+
+setInterval(() => state?.limits && draw(), 30000);   // the limits' countdowns go on between events
+setInterval(() => page.live?.memory && page.live.phase === 'forming' && redraw(), 1000);   // and a memory's clock
+setInterval(() => document.visibilityState === 'visible' && listSessions().catch(() => {}), 20000);   // other sessions' changes, for Recent and the order
+setInterval(() => document.visibilityState === 'visible' && loadTimer(), 60000);   // a stretch's end shows though nothing's done
+setInterval(() => document.visibilityState === 'visible' && showingUsage() && loadUsage(), 60000);
+// not 'scroll': the page scrolls itself as a session's output comes, with no one there; a user's scroll
+// is a wheel, a key, a drag on the scrollbar (pointerdown) or a touch, which ping
+for (const kind of ['keydown', 'pointerdown', 'wheel', 'touchstart']) {
+  window.addEventListener(kind, (e) => {
+    if (document.visibilityState !== 'visible' || Date.now() - pinged < PING) return;
+    pinged = Date.now();
+    fetch('/api/activity', post({ session: e.target.closest?.('[data-session]')?.dataset.session || current() || null })).then(() => loadTimer()).catch(() => {});   // the session it's in, which may not be coding
+  }, { capture: true, passive: true });
+}
 try { page.folded = new Set(JSON.parse(localStorage.getItem('folded')) || []); } catch { /* no storage here: groups start open */ }
 try { page.preset = localStorage.getItem('preset') || 'default'; } catch { /* no storage here: the dialog starts on default */ }
 try { page.collapsed = new Set(JSON.parse(localStorage.getItem('collapsed')) || []); } catch { /* no storage here: columns start expanded */ }
@@ -2995,6 +3111,23 @@ loadStatus();
 listChannels();
 listBoards();
 subscribe();
+}
+
+// Both kinds of stream are newline-delimited JSON, with empty heartbeat lines.
+async function readEvents(path, options, take) {
+  const r = await fetch(path, options);
+  if (!r.ok) throw new Error((await r.json()).error);
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = '';
+  try {
+    for (let read; !(read = await reader.read()).done;) {
+      const lines = (buffered + read.value).split('\n');
+      buffered = lines.pop();
+      for (const line of lines) if (line.trim() && !options.signal.aborted) take(JSON.parse(line));
+    }
+  } finally { reader.cancel().catch(() => {}); }
+}
+createView();
 </script>
 </body>
 </html>

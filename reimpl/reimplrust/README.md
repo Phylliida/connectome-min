@@ -59,6 +59,24 @@ load anything; its math (`$…$` or `\(…\)` inline, `$$…$$` or `\[…\]` dis
 own fonts, and highlight.js colors its code blocks. These, jsdiff for edits' diffs, Preact and htm
 are in `app/vendor/` as published, built in.
 
+**Tiles** (the pane icon next to Settings) fills the page with independent chats. The first overview
+starts with the current session and recent sessions. The arrow next to a tile's name picks a session,
+most recently changed first, with a search box. Picking one already on the desk swaps the two places
+(or moves it to an empty tile). Changing a session saves the layout; **Edit layout** stages changes
+until Save, including the name, splits into rows or columns, dragging dividers and removing tiles.
+The + starts a grid up to 5 × 5, one pane above three, or a copy of the current layout. The tabs
+switch layouts. The server keeps them in `ROOT/tiles.json` (`GET` and `POST /api/tiles`, with a
+revision so stale pages can't overwrite newer changes); each browser remembers its last tab.
+
+The session names take their colors from the sidebar. Displaying a grid doesn't mark all its sessions
+seen: expanding a tile or focusing its chat does. Click a name to expand it, Escape to return, or
+use the waiting/failed counts to visit sessions needing attention. A chat has its own scroll position,
+draft, queue, approvals, questions, Send, Continue and Stop. Each tile starts with the newest 40
+messages and loads earlier ones on scroll. The chats share one HTTP/1.1 connection (`POST
+/api/tiles/stream` with `{sessions: [name, ...]}`, one `[name, event]` per line), leaving connections
+free for actions. This uses the ordinary chat's event stream and controls, with a separate DOM root
+per tile. Switching layouts doesn't stop any session or start any model request.
+
 The page's Record button, beside Send and Continue, writes what the microphone hears into the message
 box as it's heard, and never sends it: you send it, or any part of it, when you choose, and the
 recording goes on into the emptied box. The page streams the microphone (16-bit samples at the

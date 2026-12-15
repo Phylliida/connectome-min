@@ -41,6 +41,7 @@ mod https;
 mod llm;
 mod settings;
 mod tools;
+mod tiles;
 mod transcription;
 mod work;
 

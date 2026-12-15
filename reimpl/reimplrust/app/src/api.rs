@@ -127,6 +127,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     // the page and its files, and Claude Code's MCP server for a session (claude_mcp.rs), answered as they are
     match (method, parts.as_slice()) {
         ("GET", []) => return send(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
+        ("GET", ["tiles.js"]) => return send(&mut stream, "200 OK", "text/javascript; charset=utf-8", include_str!("tiles.js").as_bytes()),
         ("GET", ["libs.js"]) => return send(&mut stream, "200 OK", "text/javascript; charset=utf-8", LIBS.as_bytes()),
         ("GET", ["katex.css"]) => return send(&mut stream, "200 OK", "text/css; charset=utf-8", KATEX_CSS.as_bytes()),
         ("GET", ["fonts", font]) if FONTS.get_file(font).is_some() => return send(&mut stream, "200 OK", "font/woff2", FONTS.get_file(font).expect("there").contents()),
@@ -144,6 +145,16 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     // a route that panics (a session's files the library can't read, as a hand can leave them) fails
     // this request alone, said as its error, unless it had begun to answer
     let reply = catch_unwind(AssertUnwindSafe(|| match (method, parts.as_slice()) {
+        ("GET", ["api", "tiles"]) => crate::tiles::layouts(app).map(Some),
+        ("POST", ["api", "tiles"]) => app.ask(|reply| Routed::Tiles(body, reply)).map(Some),
+        ("POST", ["api", "tiles", "stream"]) => {
+            let names: Vec<_> = body["sessions"].arr().iter().filter_map(Value::as_str).collect();
+            if names.is_empty() || names.len() > crate::tiles::LIMIT || names.len() != body["sessions"].arr().len()
+                || names.iter().collect::<BTreeSet<_>>().len() != names.len() || names.iter().any(|n| !named(n)) {
+                return Err(format!("choose 1 to {} distinct sessions", crate::tiles::LIMIT));
+            }
+            follow(app, &names, None, true, &mut stream)
+        }
         ("GET", ["api", "sessions"]) => Ok(Some(sessions(app))),
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
         ("POST", ["api", "status"]) => { // each session that isn't settled or seen, and what it's doing; the session the page shows, and one it just left, are seen
@@ -293,7 +304,7 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
             app.profile(name)?;
             Ok(Some(obj! {"job" => app.ask_session(name, |job| Msg::Job(Job::Say { text }, job))}))
         }
-        ("GET", ["stream"]) => follow(app, name, query, stream),
+        ("GET", ["stream"]) => follow(app, &[name], query.get("from").copied(), false, stream),
         ("POST", ["stop"]) => app.ask_session(name, Msg::Stop).map(|()| Some(obj! {})),
         ("POST", ["companion"]) => {
             if claude::command(app, name)?.is_some() {
@@ -650,33 +661,36 @@ fn send_all(stream: &mut dyn Write, items: impl Iterator<Item = impl Serialize>)
     Ok(None)
 }
 
-/// A session as it goes on, to a page that follows it until it goes, a JSON line each (hub's Event):
-/// the log's messages from the query's `from` (by default its newest 200), the session, then what the
-/// hub tells the page: as the log grows, the messages it gains, read from disk, and after each job the
-/// session again. The page follows the session before its messages are read, so it misses none: one
-/// the log gains meanwhile it reads, or hears of, or both, and a page takes a message once and a turn's
-/// events only for messages it doesn't have. Files the library can't read (a hand edit) the page hears
-/// of ({"broken"}), and they're read again at the next event, as they may have been mended.
-fn follow(app: &App, name: &str, query: &Query, page: &mut dyn Conn) -> Route {
+/// A normal chat gets one event per line. The tile view gets [session name, event] on one connection:
+/// HTTP/1.1 browsers would otherwise run out of connections, leaving no room even to send a message.
+/// Follow each before reading it so no message is lost; a catch-up after Logged skips any already sent.
+fn follow(app: &App, names: &[&str], from: Option<u64>, tiled: bool, page: &mut dyn Conn) -> Route {
     let (sender, events) = channel();
-    app.ask_session(name, |followed| Msg::Follow(sender, followed));
-    let s = app.session(name);
-    let _ = (page.tcp().set_write_timeout(Some(PAGE_WAIT)), page.tcp().set_nodelay(true)); // each batch of events out at once
+    let _ = (page.tcp().set_write_timeout(Some(PAGE_WAIT)), page.tcp().set_nodelay(true));
     let mut out = BufWriter::new(page);
-    let mut sent = None; // the messages the page has
-    let mut catch_up = |out: &mut BufWriter<&mut dyn Conn>, with_state: bool| {
-        let read = catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
-            let to = s.count("messages");
-            messages(&s, sent.unwrap_or_else(|| query.get("from").copied().unwrap_or(to.saturating_sub(200))), to, &mut *out)?;
-            sent = Some(to);
-            if with_state { line(&Event::State(state(app, name, &s)), &mut *out)? }
-            Ok(())
-        }));
-        read.unwrap_or_else(|why| line(&Event::Broken(format!("the session's files can't be read as they are: {}", said(why))), out))
-    };
+    let mut feeds = Vec::new();
     let _ = (|| -> io::Result<()> {
         out.write_all(head("200 OK", "application/x-ndjson", None).as_bytes())?;
-        catch_up(&mut out, true)?;
+        for &name in names {
+            let index = feeds.len();
+            if !app.root.join(name).is_dir() {
+                line(tiled.then_some(name), &Event::Broken(format!("no session {name}")), &mut out)?;
+                continue;
+            }
+            let session = match catch_unwind(AssertUnwindSafe(|| app.session(name))) {
+                Ok(session) => session,
+                Err(why) => {
+                    line(tiled.then_some(name), &Event::Broken(said(why)), &mut out)?;
+                    continue;
+                }
+            };
+            let follower = crate::hub::Follower { index, events: sender.clone() };
+            app.ask_session(name, |followed| Msg::Follow(follower, followed));
+            let mut feed = Feed { name, tiled, session, sent: from };
+            feed.catch_up(app, &mut out, true)?;
+            feeds.push(feed);
+        }
+        drop(sender);
         loop {
             out.flush()?;
             let event = match events.recv_timeout(HEARTBEAT) {
@@ -684,14 +698,39 @@ fn follow(app: &App, name: &str, query: &Query, page: &mut dyn Conn) -> Route {
                 Err(RecvTimeoutError::Timeout) => { out.write_all(b"\n")?; continue }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             };
-            for event in std::iter::once(event).chain(events.try_iter()) {
-                if let Event::Logged(_) = event { catch_up(&mut out, false)? }
-                line(&event, &mut out)?;
-                if let Event::Done(_) = event { catch_up(&mut out, true)? }
+            for (index, event) in std::iter::once(event).chain(events.try_iter()) {
+                let feed = &mut feeds[index];
+                if let Event::Logged(_) = event { feed.catch_up(app, &mut out, false)? }
+                line(tiled.then_some(feed.name), &event, &mut out)?;
+                if let Event::Done(_) = event { feed.catch_up(app, &mut out, true)? }
             }
         }
     })();
     Ok(None)
+}
+
+struct Feed<'a> { name: &'a str, tiled: bool, session: Session, sent: Option<u64> }
+
+impl Feed<'_> {
+    /// The newest messages first time around, then only new ones. A broken log affects just its tile.
+    fn catch_up(&mut self, app: &App, out: &mut impl Write, with_state: bool) -> io::Result<()> {
+        let tag = self.tiled.then_some(self.name);
+        let read = catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
+            let s = &self.session;
+            let to = s.count("messages");
+            let from = self.sent.unwrap_or_else(|| to.saturating_sub(if self.tiled { 40 } else { 200 }));
+            if from < to {
+                let folds = costs::folds(s, from);
+                for m in s.span("messages", from, to - 1) {
+                    line(tag, &Event::Message(Shown::of(m, &folds)), out)?;
+                }
+            }
+            self.sent = Some(to);
+            if with_state { line(tag, &Event::State(state(app, self.name, s)), out)? }
+            Ok(())
+        }));
+        read.unwrap_or_else(|why| line(tag, &Event::Broken(format!("the session's files can't be read as they are: {}", said(why))), out))
+    }
 }
 
 /// A channel as it goes on, to a page that follows it until it goes, a JSON line each: its posts from
@@ -729,14 +768,10 @@ fn said(panic: Box<dyn Any + Send>) -> String {
     panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default()
 }
 
-/// The log's messages `from` up to `to`, each a line.
-fn messages(s: &Session, from: u64, to: u64, out: &mut impl Write) -> io::Result<()> {
-    if from >= to { return Ok(()) }
-    let folds = costs::folds(s, from);
-    s.span("messages", from, to - 1).try_for_each(|m| line(&Event::Message(Shown::of(m, &folds)), &mut *out))
-}
-
-/// An event as a line of JSON.
-fn line(event: &Event, out: &mut impl Write) -> io::Result<()> {
-    json::write(event, &mut *out).and_then(|()| out.write_all(b"\n"))
+fn line(tag: Option<&str>, event: &Event, out: &mut impl Write) -> io::Result<()> {
+    match tag {
+        Some(name) => json::write(&(name, event), &mut *out)?,
+        None => json::write(event, &mut *out)?,
+    }
+    out.write_all(b"\n")
 }
