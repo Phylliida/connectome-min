@@ -39,6 +39,7 @@ const KEPT: usize = 20;
 enum Ask {
     Run { session: String, name: String, command: String, dir: PathBuf, logs: PathBuf, sandbox: Option<Sandbox>, reply: Sender<Result<String, String>> },
     List { session: String, reply: Sender<String> },
+    Running(Sender<Value>),
     Stop { session: String, name: String, reply: Sender<Result<String, String>> },
 }
 
@@ -117,6 +118,18 @@ impl Jobs {
             }
         }
         told
+    }
+
+    /// Just the running jobs for the page. Neither commands (which can hold secrets) nor logs go out.
+    fn running(&self) -> Value {
+        let mut running = vec![];
+        for (session, jobs) in &self.0 {
+            for job in jobs.iter().filter(|j| j.child.is_some()) {
+                let started = job.started.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+                running.push(obj! {"session" => session.as_str(), "name" => job.name.as_str(), "started" => started});
+            }
+        }
+        Value::Array(running)
     }
 
     /// Session `session`'s jobs, running and ended, a line each.
@@ -205,6 +218,7 @@ pub fn keep(hub: Sender<Routed>) {
     loop {
         match asked.recv_timeout(TICK) {
             Ok(Ask::Run { session, name, command, dir, logs, sandbox, reply }) => drop(reply.send(jobs.run(&session, &name, &command, &dir, &logs, sandbox.as_ref()))),
+            Ok(Ask::Running(reply)) => drop(reply.send(jobs.running())),
             Ok(Ask::List { session, reply }) => drop(reply.send(jobs.list(&session))),
             Ok(Ask::Stop { session, name, reply }) => drop(reply.send(jobs.stop(&session, &name))),
             Err(RecvTimeoutError::Timeout) => {}
@@ -215,6 +229,9 @@ pub fn keep(hub: Sender<Routed>) {
         }
     }
 }
+
+/// All sessions' running background jobs, including those outliving the turn they started in.
+pub fn running() -> Result<Value, String> { ask(Ask::Running) }
 
 /// A request to the keeper, answered.
 fn ask<T>(make: impl FnOnce(Sender<T>) -> Ask) -> Result<T, String> {
@@ -344,10 +361,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut jobs = Jobs::default();
         jobs.run("s", "long", "sleep 30 & echo $! > child.pid; wait", &dir, &dir, None).unwrap();
+        let running = jobs.running();
+        assert_eq!(running[0]["session"], "s");
+        assert_eq!(running[0]["name"], "long");
+        assert!(running[0]["started"].is_u64());
+        assert_eq!(running[0].as_object().unwrap().len(), 3);
         std::thread::sleep(Duration::from_millis(300));
         let child: i32 = std::fs::read_to_string(dir.join("child.pid")).unwrap().trim().parse().unwrap();
         assert!(jobs.stop("s", "long").unwrap().starts_with("Stopped job long"));
         let told = ended(&mut jobs, Duration::from_secs(5));
+        assert_eq!(jobs.running(), Value::Array(vec![]));
         assert!(told[0].1.starts_with("Job long ended: stopped (killed by signal 9)"), "{}", told[0].1);
         std::thread::sleep(Duration::from_millis(100));
         assert!(!Path::new(&format!("/proc/{child}")).exists() || std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap().contains(") Z "), "the job's child outlived it");

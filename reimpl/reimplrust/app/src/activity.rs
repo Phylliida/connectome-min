@@ -1,5 +1,5 @@
 //! How long the user has worked in the harness, for the page's timer. Each page sends a ping while the
-//! user does something there (a key, a click, a tap, a scroll), at most every PING; the server stamps
+//! user does something there (a key, mouse movement, a click, a tap, a scroll), at most every PING; the server stamps
 //! it with its own clock, in milliseconds since 1970, and appends it to ROOT/activity.jsonl, {at} a
 //! line, the timer's only record, which a hand may edit. A ping in a session the user has said isn't
 //! coding (its settings' not_coding, as it was when the ping came) is {at, coding: false}. Time worked

@@ -77,3 +77,27 @@ test('a day is shaded by its share of the busiest day shown, never past 50%', ()
   assert.deepEqual([1, 9, 3].map((h) => shade(h * H)), [13, 50, 22]);   // the 9-hour day, the busiest, is the darkest
   assert.equal(timer.shading(timer.byDay([[0, H]]))(H), 19);           // under 4 h, scaled to 4 h
 });
+
+test('real movement counts in a visible tile; all tiles share one throttle and send no input data', () => {
+  const listeners = {}, sent = [], document = {visibilityState: 'visible'};
+  let now = 15000;
+  const input = ui.slice(ui.indexOf("// not 'scroll':"), ui.indexOf('try { page.folded ='));
+  vm.runInNewContext('let pinged = 0; const PING = 15000;\n' + input, {
+    window: {addEventListener(kind, handler) { listeners[kind] = handler; }}, document,
+    Date: {now: () => now}, current: () => 'main', post: v => v, loadTimer() {},
+    async fetch(path, body) { sent.push([path, plain(body)]); },
+  });
+  const event = (kind, session, movementX) => listeners[kind]({
+    target: {closest: () => session && {dataset: {session}}}, movementX, movementY: 0, clientX: 13, key: 'A',
+  });
+  event('pointermove', 'left', 0);
+  event('pointermove', 'right', 3);
+  event('keydown', 'left');
+  now += 15000;
+  document.visibilityState = 'hidden';
+  event('pointermove', 'left', 4);
+  document.visibilityState = 'visible';
+  event('pointermove', null, 1);
+  assert.deepEqual(sent, [['/api/activity', {session: 'right'}], ['/api/activity', {session: 'main'}]]);
+  assert.equal(listeners.scroll, undefined);
+});

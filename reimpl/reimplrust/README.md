@@ -245,11 +245,20 @@ since one holds the keys:
   `jobs` lists them and `stop_job` stops one; each one's output goes to `ROOT/.jobs/NAME/JOB.log`, which the session's sandbox
   reads but can't write, and when one ends its exit and the end of its log come to the session as a message (`app/src/jobs.rs`).
   Off, the tools fail, saying so. Claude Code sessions always have them, through connectome's MCP server.
-The timer (`app/src/activity.rs`), under New session: the time you've worked in the harness this
+
+While any background jobs run, the sidebar and the Tiles toolbar show a count for the whole
+server, including sessions outside the current layout. Click it for the names, their sessions and
+when they started; the list updates with the session colors (`POST /api/status` with `jobs: true`).
+Each session link and tile header also shows its own count. These are jobs started with `run_job`,
+not foreground tools or model turns. Commands and logs aren't sent in the status response.
+
+The timer (`app/src/activity.rs`), under New session or in the Tiles toolbar: the time you've worked in the harness this
 week (from Saturday; Thursday and Friday are marked as days off) and today; clicked, a calendar of
 each day's, a row a work week with its total, and a day's timeline of when you worked. While you do
-something on a page (a key, a click, a tap, the mouse wheel, in a tab you can see; not a scroll by itself, since the page scrolls itself as a session's output comes), it pings the server, at
-most every 15 s; the server stamps each ping with its own clock, in milliseconds since 1970, and
+something on a visible page (a key, a click, a tap, moving the mouse, using the wheel), it pings the
+server at most every 15 s. One timer covers all tiles, using the session under the input for “Not
+coding”. It sends only a session name or null, never coordinates or keys. Model output, automatic
+scrolling and running jobs don't ping. The server stamps each ping in milliseconds since 1970 and
 appends it to `ROOT/activity.jsonl` (`{"at": …}` a line, which you can edit by hand). Time worked is
 read from the pings alone, never counted by a clock that runs: each ping counts until the next, at
 most 2 minutes, so steady work counts whole, a pause longer than 2 minutes counts 2, and pings from

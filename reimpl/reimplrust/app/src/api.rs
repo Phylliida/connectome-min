@@ -159,7 +159,9 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         ("GET", ["api", "settings"]) => app.settings().map(|all| Some(all.shown())),
         ("POST", ["api", "status"]) => { // each session that isn't settled or seen, and what it's doing; the session the page shows, and one it just left, are seen
             let viewing: Vec<&str> = [&body["viewing"], &body["left"]].into_iter().filter_map(|v| v.as_str()).collect();
-            Ok(Some(statuses(app, &viewing)))
+            let status = statuses(app, &viewing);
+            // Include the keeper's snapshot on request, without another polling loop or changing older pages' replies.
+            Ok(Some(if body["jobs"] == true { obj! {"status" => status, "jobs" => crate::jobs::running()?} } else { status }))
         }
         ("POST", ["api", "activity"]) => { // the user did something on a page (activity.rs), in the session it shows, if it shows one
             let shown = body["session"].as_str().filter(|n| named(n)).and_then(|n| app.profile(n).ok());
