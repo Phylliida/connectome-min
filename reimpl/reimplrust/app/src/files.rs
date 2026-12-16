@@ -8,7 +8,9 @@
 //! the page can (approving calls, turning the guard off), since a request from it carries no
 //! x-connectome header without a CORS preflight, which this server never answers.
 
-use crate::App;
+use crate::{tools::image, App};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use connectome::{json::Json, store::Session};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::{fs::File, io::{self, Read, Write}, path::{Path, PathBuf}};
 
@@ -25,17 +27,38 @@ const SANDBOX: &str = "sandbox allow-scripts allow-forms allow-popups allow-moda
 /// it's in a session's workspace. A path ending :N (and :N:M) whose file has no such name is that
 /// file at line N, which the line view shows (?line=N, scrolled to it).
 pub fn serve(app: &App, path: &str, query: &str, stream: &mut dyn Write) -> io::Result<()> {
+    serve_with(path, query, stream, |file| within(app, file))
+}
+
+/// Chat links keep the session name, not a copy of the workspace at render time. Resolve them on
+/// each request, including a previously rendered link clicked in another tab. A leading slash in
+/// Markdown can also denote a real absolute path already served at its own URL (paths, not files).
+pub fn workspace(app: &App, name: &str, mode: &str, path: &str, query: &str, stream: &mut dyn Write) -> io::Result<()> {
+    let prefix = format!("/api/s/{name}/{mode}/");
+    let Ok(profile) = app.profile(name) else { return refuse(stream, "404 Not Found", "no such session") };
+    let root = profile.workspace.and_then(|w| w.canonicalize().ok());
+    serve_with(path, query, stream, |url| {
+        let child = url.strip_prefix(&prefix)?;
+        if Path::new(child).components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            return None;
+        }
+        let local = root.as_ref().and_then(|base| base.join(child).canonicalize().ok().filter(|p| p.starts_with(base)));
+        local.or_else(|| if mode == "paths" { within(app, &format!("/{child}")) } else { None })
+    })
+}
+
+fn serve_with(path: &str, query: &str, stream: &mut dyn Write, resolve: impl Fn(&str) -> Option<PathBuf>) -> io::Result<()> {
     let asked = percent_decode_str(path).decode_utf8_lossy().into_owned();
     let line_at = |p: &str| p.rsplit_once(':').and_then(|(file, n)| Some((file.to_string(), n.parse::<u64>().ok()?)));
     let (file, line) = match line_at(&asked) {
-        Some(_) if Path::new(&asked).exists() => (asked.clone(), None),
+        Some(_) if resolve(&asked).is_some() => (asked.clone(), None),
         Some((rest, n)) => match line_at(&rest) { // file:N:M, a column after the line
-            Some((file, line)) if !Path::new(&rest).exists() => (file, Some(line)),
+            Some((file, line)) if resolve(&rest).is_none() => (file, Some(line)),
             _ => (rest, Some(n)),
         },
         None => (asked.clone(), None),
     };
-    let Some(real) = within(app, &file) else { return refuse(stream, "404 Not Found", "not a file in any session's workspace") };
+    let Some(real) = resolve(&file) else { return refuse(stream, "404 Not Found", "not a file in any session's workspace") };
     if let Some(n) = line {
         let to = format!("{}?line={n}#L{n}", utf8_percent_encode(&file, KEPT));
         return stream.write_all(format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes());
@@ -43,6 +66,7 @@ pub fn serve(app: &App, path: &str, query: &str, stream: &mut dyn Write) -> io::
     if real.is_dir() {
         return page(stream, &listing(&file, &real));
     }
+    if !real.is_file() { return refuse(stream, "404 Not Found", "not a regular file") }
     let shown = query.split('&').find_map(|kv| kv.strip_prefix("line=")).and_then(|n| n.parse::<u64>().ok());
     let size = std::fs::metadata(&real).map_or(0, |m| m.len());
     if let Some(n) = shown && size <= VIEWED && let Ok(text) = std::fs::read_to_string(&real) {
@@ -52,6 +76,22 @@ pub fn serve(app: &App, path: &str, query: &str, stream: &mut dyn Write) -> io::
     let kind = kind(&real, &mut f)?;
     stream.write_all(head("200 OK", &kind, Some(size)).as_bytes())?;
     io::copy(&mut f, stream).map(drop)
+}
+
+/// Show exactly what a successful image call returned, even after the temporary file is deleted.
+/// Never expose /tmp as a web root, or trust a log's claimed media type in a response header.
+pub fn preview(s: &Session, message: u64, block: usize, stream: &mut dyn Write) -> io::Result<()> {
+    let missing = |out: &mut dyn Write| refuse(out, "404 Not Found", "no image in this result");
+    if message >= s.count("messages") { return missing(stream) }
+    let record = s.read("messages", message);
+    let result = &record["content"][block];
+    if result.kind() != "tool_result" || result["isError"] == true { return missing(stream) }
+    let Some(data) = result["content"].arr().iter().find(|p| p.kind() == "image")
+        .and_then(|p| p["source"]["data"].as_str()).filter(|b| b.len() <= 5 << 20) else { return missing(stream) };
+    let Ok(bytes) = STANDARD.decode(data) else { return missing(stream) };
+    let Some(kind) = image::media_type(&bytes) else { return missing(stream) };
+    stream.write_all(head("200 OK", kind, Some(bytes.len() as u64)).as_bytes())?;
+    stream.write_all(&bytes)
 }
 
 /// The file at `path`, resolved, if it's in a session's workspace (resolved too).

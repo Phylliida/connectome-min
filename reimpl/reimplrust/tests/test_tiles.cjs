@@ -31,3 +31,16 @@ test('choosing a session twice swaps or moves its editor, even across nested spl
   placeSession(desk, 0, null);
   assert.deepEqual(names(), [null, null, 'one', 'two']);
 });
+
+test('Markdown file links follow their own session, leaving web and API links alone', () => {
+  const ui = source('ui.html');
+  const link = vm.runInNewContext(ui.slice(ui.indexOf('function fileLink('), ui.indexOf('const renderMarkdown =')) + '\nfileLink',
+    {URL, location: {origin: 'http://localhost:3001'}});
+  assert.equal(link('/blah.png', 'art'), '/api/s/art/paths/blah.png');
+  assert.equal(link('blah.png', 'math'), '/api/s/math/files/blah.png');
+  assert.equal(link('./a b.md?line=2#L2', 'art'), '/api/s/art/files/a%20b.md?line=2#L2');
+  assert.equal(link('/home/me/file.md:3', 'art'), '/api/s/art/paths/home/me/file.md:3');
+  for (const href of ['https://example.org', '//example.org/a', 'mailto:x@example.org', '#note', '/api/status', '/#other']) {
+    assert.equal(link(href, 'art'), href);
+  }
+});

@@ -75,13 +75,13 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     let length = header("content-length").parse().unwrap_or(0u64);
     let names = |addr: &String| [addr.clone(), format!("localhost:{}", addr.rsplit(':').next().unwrap_or(""))];
     let ours = [Some(&app.addr), app.https.as_ref()].into_iter().flatten().flat_map(names).any(|host| host == header("host")) && (method != "POST" || headers.contains_key("x-connectome"));
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
     if let ("POST", ["api", "s", name, "upload"]) = (method, path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().as_slice()) {
         let mut body = (&mut reader).take(length);
         let saved = match () {
             _ if !ours => Err(("403 Forbidden", "this server answers only its own page".to_string())),
             _ if length > UPLOAD_LIMIT => Err(("413 Content Too Large", format!("an upload takes {} MiB at most", UPLOAD_LIMIT >> 20))),
-            _ => upload(app, name, query, length, &mut body).map_err(|why| ("400 Bad Request", why)),
+            _ => upload(app, name, raw_query, length, &mut body).map_err(|why| ("400 Bad Request", why)),
         };
         io::copy(&mut body, &mut io::sink())?; // read whole even when refused, as below
         return match saved {
@@ -91,7 +91,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
     }
     if (method, path) == ("POST", "/api/import") { // a session exported from a server, read as it comes
         let mut body = BufReader::new((&mut reader).take(length));
-        let wanted = query.split('&').find_map(|kv| kv.strip_prefix("name=")).filter(|n| !n.is_empty());
+        let wanted = raw_query.split('&').find_map(|kv| kv.strip_prefix("name=")).filter(|n| !n.is_empty());
         let imported = match () {
             _ if !ours => Err(("403 Forbidden", "this server answers only its own page".to_string())),
             _ if length > IMPORT_LIMIT => Err(("413 Content Too Large", format!("an import takes {} GiB at most", IMPORT_LIMIT >> 30))),
@@ -122,7 +122,7 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
         Err(_) if raw.is_empty() => Value::Null,
         Err(e) => return fail(&mut stream, "400 Bad Request", &format!("the request's body: {e}")),
     };
-    let query: Query = query.split('&').filter_map(|kv| kv.split_once('=')).filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
+    let query: Query = raw_query.split('&').filter_map(|kv| kv.split_once('=')).filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     // the page and its files, and Claude Code's MCP server for a session (claude_mcp.rs), answered as they are
     match (method, parts.as_slice()) {
@@ -138,8 +138,10 @@ pub fn handle(app: &App, mut stream: impl Conn) -> io::Result<()> {
             None => send(&mut stream, "202 Accepted", "application/json", b""), // a notification
         },
         (_, ["mcp", _]) => return fail(&mut stream, "405 Method Not Allowed", "the session's MCP server takes only POSTs"),
+        ("GET", ["api", "s", name, mode @ ("files" | "paths"), ..]) if named(name) =>
+            return files::workspace(app, name, mode, path, raw_query, &mut stream),
         // any other path is a file of a session's workspace, at its own path (files.rs)
-        ("GET", [first, ..]) if !["api", "gateway", "mcp"].contains(first) => return files::serve(app, path, target.split_once('?').map_or("", |(_, q)| q), &mut stream),
+        ("GET", [first, ..]) if !["api", "gateway", "mcp"].contains(first) => return files::serve(app, path, raw_query, &mut stream),
         _ => {}
     }
     // a route that panics (a session's files the library can't read, as a hand can leave them) fails
@@ -267,6 +269,12 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
             if stream.write_all(head.as_bytes()).is_ok() {
                 let _ = export::write(app, name, &mut BufWriter::new(&mut *stream));
             }
+            Ok(None)
+        }
+        ("GET", ["image"]) => {
+            let id = *query.get("message").ok_or("which message?")?;
+            let block = query.get("block").and_then(|&n| usize::try_from(n).ok()).ok_or("which result?")?;
+            files::preview(&s, id, block, stream).map_err(|e| e.to_string())?;
             Ok(None)
         }
         ("GET", ["messages"]) => {
@@ -608,8 +616,14 @@ pub struct Shown {
 impl Shown {
     /// Message `m`, its content moved, not copied.
     fn of(mut m: Value, folds: &HashMap<u64, Fold>) -> Shown {
-        let content = m["content"].as_array_mut().map_or(vec![], |blocks| blocks.drain(..).map(brief).collect());
-        Shown { id: m.id(), participant: m["participant"].take(), content, fold: folds.get(&m.id()).cloned() }
+        let id = m.id();
+        let mut content: Vec<Value> = m["content"].as_array_mut().map_or(vec![], |blocks| blocks.drain(..).map(brief).collect());
+        for (i, block) in content.iter_mut().enumerate() {
+            if block.kind() == "tool_result" && block["isError"] != true && block["content"].arr().iter().any(|part| part.kind() == "image") {
+                block["preview"] = obj! {"message" => id, "block" => i};
+            }
+        }
+        Shown { id, participant: m["participant"].take(), content, fold: folds.get(&id).cloned() }
     }
 }
 

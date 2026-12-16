@@ -452,13 +452,28 @@ async function api(path, body) {
 // highlight.js made them (keep).
 let kept = [];
 const keep = (html) => `\uE000${kept.push(html) - 1}\uE001`;
-const markdown = (text) => {
+// Preserve web links, fragments and links into Connectome. File links name the session rather
+// than a possibly stale directory: the server reads its current workspace when the link is opened.
+function fileLink(href, session) {
+  const path = href.trim();
+  if (!session || !path || /^(?:[a-z][a-z\d+.\-]*:|[?#]|\/[/\\]|\/(?:api|mcp|gateway)(?:\/|$)|\/(?:[?#]|$))/i.test(path)) return href;
+  const mode = path.startsWith('/') ? 'paths' : 'files';
+  let url;
+  try { url = new URL(path, location.origin); } catch { return href; }
+  if (url.origin !== location.origin) return href;
+  return `/api/s/${encodeURIComponent(session)}/${mode}${url.pathname}${url.search}${url.hash}`;
+}
+const renderMarkdown = (text, session) => {
   kept = [];
-  const html = DOMPurify.sanitize(marked.parse(text, { breaks: true }), {
+  const body = DOMPurify.sanitize(marked.parse(text, { breaks: true }), {
+    RETURN_DOM: true,
     ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'em', 'del', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input'],
     ALLOWED_ATTR: ['href', 'title', 'start', 'align', 'type', 'checked', 'disabled'],
   });
-  return html.replace(/\uE000(\d+)\uE001/g, (_, n) => kept[n] ?? '');
+  if (session) for (const a of body.querySelectorAll('a[href]')) {
+    a.setAttribute('href', fileLink(a.getAttribute('href'), session));
+  }
+  return body.innerHTML.replace(/\uE000(\d+)\uE001/g, (_, n) => kept[n] ?? '');
 };
 
 // code in its language (a name or a file extension, as highlight.js knows them), else as plain text
@@ -520,6 +535,7 @@ const board = () => opened().startsWith('b:') ? opened().slice(2) : null;     //
 const tiling = () => !tile && opened().startsWith('tiles:');
 const current = () => !tiling() && channel() == null && board() == null ? opened() : '';   // the session the page shows, if it shows one
 
+const markdown = text => renderMarkdown(text, current());
 let state = null;   // the session as the server has it (a global the browser tests read)
 const page = {
   linked: null,                           // the harnesses the timer is linked to (settings.json's linked), once the settings are read
@@ -1523,7 +1539,7 @@ function SandboxFolders() {
     draw();
   };
   return html`
-    <small>What a sandboxed command sees besides its workspace, in every session whose sandbox is on: bash's commands, and all of Claude Code. (edit and read_image reach only the workspace and boards.) A folder that doesn't exist is passed over.</small>
+    <small>What a sandboxed command sees besides its workspace, in every session whose sandbox is on: bash's commands, and all of Claude Code. (edit reaches only the workspace and boards; read_image also accepts absolute paths in /tmp if accessible.) A folder that doesn't exist is passed over.</small>
     <form class="card settings" id="sandbox-folders" onSubmit=${save}>
       <label>Read-only folders, one a line <textarea name="ro" rows="8" spellcheck="false" defaultValue=${sb.ro.join('\n')}></textarea></label>
       <label>Read-write folders, one a line <textarea name="rw" rows="3" spellcheck="false" defaultValue=${sb.rw.join('\n')}></textarea></label>
@@ -1699,7 +1715,7 @@ function SessionForm({ preset }) {
     ${!preset && html`<label title="On, the model has a crontab it edits as a file, and each line's message comes to it at its times, as from cron"><input name="schedule" type="checkbox" defaultChecked=${!!s.schedule} /> Schedule: the model can message itself later</label>`}
     ${!preset && html`<label title="On, the model can read its own logs, read-only, in its sandbox: its whole conversation as it was before memories folded it, and its memories"><input name="logs" type="checkbox" defaultChecked=${!!s.logs} /> Logs: the model can read its own</label>`}
     <label title="Off, the model has no tool to ask you questions"><input name="questions" type="checkbox" defaultChecked=${s.questions !== false} /> Questions: the model can ask you</label>
-    ${!inClaude && html`<label title="On, the model can look at image files in its workspace (read_image); only for a model that takes images, since an image in its context fails every request to one that doesn't"><input name="images" type="checkbox" defaultChecked=${!!s.images} /> Images: the model can look at them</label>`}
+    ${!inClaude && html`<label title="On, the model can look at images in its workspace, boards and accessible /tmp (read_image); only for a model that takes images, since an image in its context fails every request to one that doesn't"><input name="images" type="checkbox" defaultChecked=${!!s.images} /> Images: the model can look at them</label>`}
     ${!inClaude && html`<label title="On, the model's run_job starts a command that outlives its turn (a long computation, a server), in its workspace and sandbox, asking you first; jobs lists them and stop_job stops one; when one ends, its exit and the end of its output come to the session as a message, which may start a turn. Off, the tools are still declared, so turning this on or off costs nothing, but fail. Claude Code sessions always have them"><input name="jobs" type="checkbox" defaultChecked=${!!s.jobs} /> Background jobs: commands that outlive the turn</label>`}
     <label title="On, the time you spend in this session doesn't count toward the timer under New session: it shows apart, as not coding, in the calendar. From when it's turned on; time before stays as it was counted"><input name="not_coding" type="checkbox" defaultChecked=${!!s.not_coding} /> Not coding: the timer doesn't count time here</label>
     ${!inClaude && html`<label title="On, the provider's server is asked to build each folded request's cache, and each memory request's, from pieces of conversations it has cached, so they aren't read again from the start (KV-SPLICE.md); only for a server that can, like the Kimi-K3 one"><input name="splice" type="checkbox" defaultChecked=${!!s.splice} /> Splice: build caches from pieces</label>`}
@@ -1951,8 +1967,13 @@ const views = {
   bash: ({ command = '' }) => [html`<span class="cmd">${command}</span>`],
   web_search: ({ query = '' }) => [html`<span class="query">${ICONS.search()}${query}</span>`],
   edit: (input, result) => [`edit ${input.path ?? ''}`, html`<${Change} edit=${input} result=${result} />`],
-  read_image: ({ path = '' }) => [`read_image ${path}`, path && html`<img class="looked" loading="lazy" src=${onDisk(path)} alt=${path}
-    onError=${(e) => e.target.replaceWith(Object.assign(document.createElement('small'), { textContent: 'The image is no longer on disk (or not in a workspace).' }))} />`],
+  read_image: ({ path = '' }, result) => {
+    // Only load a completed call's own image, never an arbitrary path before approval.
+    const saved = !result?.isError && result?.preview;
+    const url = saved && `/api/s/${current()}/image?message=${saved.message}&block=${saved.block}`;
+    return [`read_image ${path}`, url && html`<a href=${url} target="_blank" rel="noreferrer">
+      <img class="looked" loading="lazy" src=${url} alt=${'Preview of ' + path} /></a>`];
+  },
   Bash: (input) => views.bash(input),
   WebSearch: (input) => views.web_search(input),
   Edit: ({ file_path = '', old_string = '', new_string = '', replace_all }, result) =>
@@ -1966,9 +1987,6 @@ const views = {
   stop_job: ({ name = '' }) => [`Stop job ${name}`],
   Agent: ({ description = '', prompt }) => [`Agent: ${description}`, prompt && html`<pre>${prompt}</pre>`],
 };
-
-// a file of the session's workspace (a path relative to it, or absolute), as this server serves it at its own path (files.rs)
-const onDisk = (path) => (path.startsWith('/') ? path : `${state?.settings?.workspace ?? ''}/${path}`).split('/').map(encodeURIComponent).join('/');
 
 // a call's card, open until its result joins it, then folded unless it shows a diff (Change), with the buttons
 // that answer whether it may run while it's `asking`, and saying so while it's `running`; a result

@@ -2761,11 +2761,62 @@ def attached(tls, ca) -> str:
         say(port, 'up', 'call ' + json.dumps([['bash', {'command': f'cat {mine} 2>&1 | head -c 200'}]]))
         if last() != f'cat: {mine}: No such file or directory\n\n[exit code 0]':
             raise SystemExit(f'with its logs off, the session read {last()!r}')
+        file_views(port, root, work, everything['sandbox'])
         return f'{len(got)} uploads, and a sandbox that reads its channel and, when let, its logs'
     finally:
         app.terminate()
         mock.shutdown()
 
+
+def file_views(port, root, work, sandbox):
+    """A session-scoped file URL follows the session's workspace. An image preview instead
+    follows the approved result, not whatever now lives at its path."""
+    call(port, '/api/sessions', {'name': 'art', 'workspace': work})
+    settings = lambda **changes: call(port, '/api/s/art/settings', changes)
+    settings(images=True, allow=['read_image'], sandbox=True)
+    other = Path(tempfile.mkdtemp())
+    (other / 'notes.md').write_text('new workspace')
+    for mode in ('files', 'paths'):
+        prefix = f'/api/s/art/{mode}/'
+        if fetched(port, prefix + 'notes.md')[2] != Path(work, 'notes.md').read_text():
+            raise SystemExit(f'{prefix} did not resolve inside the first workspace')
+        for path in ['out/settings.json', '%2e%2e/' + Path(root).name + '/settings.json', '%2fetc/hostname']:
+            if fetched(port, prefix + path)[0] != 404:
+                raise SystemExit(f'{prefix}{path} escaped the workspace')
+        if fetched(port, prefix + 'notes.md:2')[1].get('location') != prefix + 'notes.md?line=2#L2':
+            raise SystemExit('a line link lost the session')
+    settings(workspace=str(other))
+    if any(fetched(port, f'/api/s/art/{mode}/notes.md')[2] != 'new workspace' for mode in ('files', 'paths')) \
+            or fetched(port, '/api/s/up/files/notes.md')[2] != Path(work, 'notes.md').read_text() \
+            or fetched(port, '/api/s/art/paths' + urllib.parse.quote(f'{work}/odd name %.txt'))[2] != 'odd':
+        raise SystemExit('changing a workspace did not update only that session’s file links')
+    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+        png = Path(tmp, 'preview.png')
+        data = b'\x89PNG\r\n\x1a\nsample'
+        png.write_bytes(data)
+        Path(tmp, 'outside.png').symlink_to('/etc/hostname')
+        def images(*paths):
+            say(port, 'art', 'call ' + json.dumps([['read_image', {'path': str(path)}] for path in paths]))
+            return [m for m in call(port, '/api/s/art/messages') if any(b['type'] == 'tool_result' for b in m['content'])][-1]['content']
+        # /tmp isn't mounted in this test; read_image must not add it to the sandbox.
+        if not images(png)[0].get('isError'):
+            raise SystemExit('read_image bypassed the sandbox')
+        call(port, '/api/sandbox', {**sandbox, 'ro': sandbox['ro'] + [tmp]})
+        results = images(Path(tmp, 'outside.png'), png)
+        if not results[0].get('isError') or 'outside the workspace' not in results[0]['content'] \
+                or results[1].get('isError') or 'preview' not in results[1]:
+            raise SystemExit(f'bad /tmp image results: {results}')
+        if fetched(port, str(png))[0] != 404 or fetched(port, '/api/s/art/paths' + str(png))[0] != 404:
+            raise SystemExit('the temporary file itself was served')
+        saved = results[1]['preview']
+        png.unlink()
+        url = '/api/s/art/image?' + urllib.parse.urlencode(saved)
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}{url}', timeout=10) as r:
+            if r.headers['Content-Type'] != 'image/png' or r.read() != data:
+                raise SystemExit('the card lost its image when the temporary file was deleted')
+        if fetched(port, url.replace('block=1', 'block=0'))[0] != 404:
+            raise SystemExit('a failed read had an image preview')
+        call(port, '/api/sandbox', sandbox)
 
 def scheduled(tls, ca) -> str:
     """Schedules, with a gap of 1 s between a line's firings (--schedule-gap): the session writes its

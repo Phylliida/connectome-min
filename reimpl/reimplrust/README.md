@@ -351,11 +351,14 @@ workspace, or `cmd` on Windows; `--no-bash` leaves it out), `edit` (a file in th
 by replacing text in it, which must occur once unless the call says `all`, or made; its paths can't
 lead out of the workspace, through `..`, an absolute path or a link; in the sandbox it reads and
 writes through commands run in bash's sandbox, so the kernel keeps it to what a sandboxed command
-may touch), `read_image` (failing while the session's `images` is off: an image file in the workspace, found
-as `edit` finds files and read as it reads them, given back as an image after its path; it takes PNG,
+may touch), `read_image` (failing while the session's `images` is off: an image in the workspace, on
+a board, or by absolute path under `/tmp` on Unix if already visible to the session. This doesn't
+add any sandbox mounts or extend `edit`'s reach. It returns the path followed by the image: PNG,
 JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3.75 MB, 5 MB in
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
-request after it; off by default for the same reason, for models that take no images; its card on the page, opened, shows the image from its file, if it's still in a workspace, never from the log), `web_search` (failing unless settings.json's `search` names where to search, the same tool in every session whatever its model, and given to Claude Code sessions as `mcp__connectome__web_search`: on a SearXNG server, a query asked through its JSON
+request after it; off by default for the same reason, for models that take no images. Opening a successful
+call's card loads the image from its logged result, so the preview survives a workspace move or the
+temporary file disappearing. This doesn't expose `/tmp` as a web directory), `web_search` (failing unless settings.json's `search` names where to search, the same tool in every session whatever its model, and given to Claude Code sessions as `mcp__connectome__web_search`: on a SearXNG server, a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
 back as text, each one's title, address, date when known and excerpt, one search every 10 s at most, across all sessions, a call waiting for its turn; on a ChatGPT account, a request to its fast model (`gpt-6-luna`, else `gpt-5.6-luna`, else its first) at low effort with OpenAI's hosted web search, whose report of what the sources say comes back as text, followed by the pages it cites, on the account's plan and not in the session's costs), `ask_user` (failing while the
 session's `questions` is off: one to four questions, each with two to four options to pick, one or
@@ -451,7 +454,10 @@ an MCP server (`app/src/claude_mcp.rs`, below), its system prompt saying the cha
 
 A workspace's files come at their own paths (`app/src/files.rs`): a link a model writes to
 `/home/me/project/README.md:271` opens the file at that line (numbered, the line marked), an HTML
-file opens as a page with what it loads beside it, and a folder lists what's in it. Only a file in
+file opens as a page with what it loads beside it, and a folder lists what's in it. In a session's
+Markdown, `preview.png` and `/preview.png` open the file in that session's current workspace, even
+if the link was rendered before the user changed the workspace, and independently in each tile.
+A leading slash also allows an existing absolute file link as a fallback. Only a file in
 some session's workspace, links resolved, comes; any other path is not found, whether it exists or
 not. Each comes sandboxed (`Content-Security-Policy: sandbox`, without `allow-same-origin`), so a
 page's scripts run in an origin of their own and can't use this server's API, as a page a model
