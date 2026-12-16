@@ -30,7 +30,7 @@
 //! resuming that session. After a turn, memories form, each written by a run of Claude Code of its
 //! own (claude_memory.rs).
 
-use crate::{work::Setup, api::brief, boards, channels, claude_fold, claude_mcp, context, guard, jobs, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
+use crate::{work::Setup, api::brief, boards, channels, claude_fold, claude_mcp, context, guard, jobs, companion::Heard, costs::{self, For}, hub::{Asking, Event, Job, Msg, Routed}, llm::{Content, Delta, Piece, Streamed, Usage}, settings::Sandbox, tools::{ask, bash, image, POLL}, work::{said, Worker, DENIED, STOPPED}, App};
 use connectome::{drive::append, json::{self, sparse, Json, Value}, obj};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, hash::{BuildHasher, Hasher}, io::{BufRead, BufReader, Read, Write}, path::Path, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc::{channel, Receiver, RecvTimeoutError}, time::Duration};
@@ -496,6 +496,7 @@ struct Reply { id: String, blocks: Vec<Value>, entry: Option<String> }
 /// Claude Code said it, as its `source` (the library's: where a message came from, given as its id), so
 /// a fork can start there (fork_point).
 fn entered(mut message: Value, entry: Option<String>) -> Value {
+    image::redact(&mut message["content"]);
     if let Some(entry) = entry { message["id"] = entry.into() }
     message
 }
@@ -512,22 +513,10 @@ fn piece(event: Streamed) -> Option<Piece> {
 }
 
 /// A tool result as the API has it (Claude Code's), as the library logs it: toolUseId, isError only
-/// when true, an image's source as {mediaType, data}.
+/// when true. Claude Code has already handled any images; the log doesn't keep a copy.
 fn logged_result(b: &Value) -> Value {
-    let content = match &b["content"] {
-        Value::Array(parts) => {
-            let mut logged = vec![];
-            for part in parts {
-                if part.kind() == "image" {
-                    logged.push(obj! {"type" => "image", "source" => obj! {"mediaType" => part["source"]["media_type"].clone(), "data" => part["source"]["data"].clone()}});
-                } else {
-                    logged.push(part.clone());
-                }
-            }
-            Value::Array(logged)
-        }
-        content => content.clone(),
-    };
+    let mut content = b["content"].clone();
+    image::redact(&mut content);
     sparse(obj! {"type" => "tool_result", "toolUseId" => b["tool_use_id"].clone(), "content" => content, "isError" => b["is_error"].as_bool().filter(|&e| e)})
 }
 
@@ -777,7 +766,7 @@ mod tests {
     fn results_are_logged_as_the_library_logs_them() {
         let image = obj! {"type" => "image", "source" => obj! {"type" => "base64", "media_type" => "image/png", "data" => "iVBO"}};
         let api = obj! {"type" => "tool_result", "tool_use_id" => "t1", "content" => vec![obj! {"type" => "text", "text" => "hi"}, image], "is_error" => false};
-        let logged = obj! {"type" => "tool_result", "toolUseId" => "t1", "content" => vec![obj! {"type" => "text", "text" => "hi"}, obj! {"type" => "image", "source" => obj! {"mediaType" => "image/png", "data" => "iVBO"}}]};
+        let logged = obj! {"type" => "tool_result", "toolUseId" => "t1", "content" => vec![obj! {"type" => "text", "text" => "hi"}, obj! {"type" => "text", "text" => "[image not retained]"}]};
         assert_eq!(logged_result(&api), logged);
         assert_eq!(logged_result(&obj! {"type" => "tool_result", "tool_use_id" => "t2", "content" => "no", "is_error" => true}), obj! {"type" => "tool_result", "toolUseId" => "t2", "content" => "no", "isError" => true});
     }

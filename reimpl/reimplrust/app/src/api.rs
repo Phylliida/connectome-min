@@ -274,7 +274,7 @@ fn session(app: &App, method: &str, name: &str, rest: &[&str], body: &Value, que
         ("GET", ["image"]) => {
             let id = *query.get("message").ok_or("which message?")?;
             let block = query.get("block").and_then(|&n| usize::try_from(n).ok()).ok_or("which result?")?;
-            files::preview(&s, id, block, stream).map_err(|e| e.to_string())?;
+            files::preview(app, name, &s, id, block, stream).map_err(|e| e.to_string())?;
             Ok(None)
         }
         ("GET", ["messages"]) => {
@@ -617,12 +617,13 @@ impl Shown {
     /// Message `m`, its content moved, not copied.
     fn of(mut m: Value, folds: &HashMap<u64, Fold>) -> Shown {
         let id = m.id();
-        let mut content: Vec<Value> = m["content"].as_array_mut().map_or(vec![], |blocks| blocks.drain(..).map(brief).collect());
-        for (i, block) in content.iter_mut().enumerate() {
-            if block.kind() == "tool_result" && block["isError"] != true && block["content"].arr().iter().any(|part| part.kind() == "image") {
-                block["preview"] = obj! {"message" => id, "block" => i};
-            }
-        }
+        let content = m["content"].as_array_mut().map_or(vec![], |blocks| blocks.drain(..).enumerate().map(|(i, block)| {
+            let preview = block.kind() == "tool_result" && block["isError"] != true && block["content"].arr().iter()
+                .any(|part| part.kind() == "image" && part["source"].kind() == "file");
+            let mut shown = brief(block);
+            if preview { shown["preview"] = obj! {"message" => id, "block" => i} }
+            shown
+        }).collect());
         Shown { id, participant: m["participant"].take(), content, fold: folds.get(&id).cloned() }
     }
 }
@@ -642,7 +643,7 @@ pub fn brief(mut b: Value) -> Value {
             };
             sparse(obj! {"type" => "tool_result", "toolUseId" => b["toolUseId"].take(), "content" => content, "isError" => b["isError"].take()})
         }
-        "image" => obj! {"type" => "image", "kb" => b["source"]["data"].as_str().map_or(0, str::len) / 1024},
+        "image" => obj! {"type" => "image", "kb" => connectome::blocks::image_bytes(&b) / 1024},
         kind => obj! {"type" => kind},
     }
 }

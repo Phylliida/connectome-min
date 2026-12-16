@@ -99,8 +99,10 @@ fn item(mut b: Value, role: &str, provider: &str, model: &Value) -> Option<Value
         _ => None,
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn write_body(
     mut out: impl Write,
+    images: &crate::tools::image::Sources,
     fields: &Value,
     turns: &[Turn],
     reader: &mut Reader,
@@ -134,7 +136,7 @@ fn write_body(
             {
                 continue;
             }
-            send(reader.load(b), role)?;
+            send(images.wire(b, reader.load(b)), role)?;
         }
     }
     for block in prefix {
@@ -266,7 +268,7 @@ fn request(
         let (body, out) = io::pipe().map_err(|e| failed(e.to_string(), false))?;
         let response = std::thread::scope(|s| {
             let wire = s.spawn(move || req.send(ureq::SendBody::from_owned_reader(body)));
-            let written = write_body(BufWriter::new(out), fields, turns, reader, plan.provider(), prefix, &routing.session_id);
+            let written = write_body(BufWriter::new(out), &llm.images, fields, turns, reader, plan.provider(), prefix, &routing.session_id);
             let response = wire.join().expect("Responses sender").map_err(|e| failed(e.to_string(), true))?;
             if response.status().is_success() {
                 written.map_err(|e| failed(e.to_string(), false))?;

@@ -5,11 +5,11 @@
 //! the conversation a Claude Code session's turn runs (x-connectome-session names the session; not a
 //! subagent's, x-claude-code-agent-id, nor one of another class, x-claude-code-request-class) waits
 //! while the session's thread compiles it (claude_fold.rs), and goes with its context folded; any
-//! other goes as it came, its body byte for byte. Each exchange, credentials left out, joins
+//! other goes as it came, its body byte for byte. Each exchange, credentials and inline images left out, joins
 //! ROOT/.gateway/SESSION/exchanges.jsonl, SESSION being the request's x-claude-code-session-id, so
 //! what a session's requests were can be read.
 
-use crate::{api, claude, hub::{Job, Msg, Routed}, App};
+use crate::{api, claude, tools::image, hub::{Job, Msg, Routed}, App};
 use connectome::{json, obj, store::Session};
 use serde::Serialize;
 use std::{borrow::Cow, collections::{BTreeMap, HashMap}, io::{self, Read}, sync::mpsc::channel, time::{SystemTime, UNIX_EPOCH}};
@@ -65,7 +65,11 @@ pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, St
         let shown = if CREDENTIALS.contains(&name.as_str()) { "(left out)" } else { value };
         recorded.insert(name.clone(), shown.to_string());
     }
-    let body_shown = json::parse(&body).unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+    let mut body_shown = json::parse(&body).unwrap_or_else(|_| {
+        if header_is_image(headers.get("content-type").map(String::as_str)) { "[image not retained]".into() }
+        else { String::from_utf8_lossy(&body).into() }
+    });
+    image::redact(&mut body_shown); // the recording only, never the forwarded request
     let mut exchange = Exchange { at, method: method.into(), path: path.into(), headers: recorded, body: body_shown, folded, status: None, answer_headers: BTreeMap::new(), answer: String::new(), failed: None };
     let sent = match compiled {
         // its context can't be compiled (it doesn't fit, or the turn was stopped while its memories formed): the
@@ -105,6 +109,7 @@ pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, St
             head.extend_from_slice(b"connection: close\r\n\r\n");
             let _ = client.tcp().set_nodelay(true); // each event out as it's written
             let mut answer = vec![];
+            let is_image = header_is_image(response.headers().get("content-type").and_then(|v| v.to_str().ok()));
             let mut upstream = response.into_body().into_reader();
             let mut piece = vec![0; PIECE];
             if let Err(e) = client.write_all(&head) {
@@ -119,19 +124,40 @@ pub fn forward(app: &App, method: &str, path: &str, headers: &HashMap<String, St
                         break;
                     }
                 };
-                answer.extend_from_slice(&piece[..n]);
+                if !is_image { answer.extend_from_slice(&piece[..n]); }
                 if let Err(e) = client.write_all(&piece[..n]) {
                     exchange.failed = Some(format!("the client went away: {e}"));
                 }
             }
             // one conversion at the end: a character split between two reads stays whole
-            exchange.answer = String::from_utf8_lossy(&answer).into();
+            exchange.answer = if is_image { "[image not retained]".into() }
+                else { recorded_answer(&answer) };
         }
     }
     let session = headers.get("x-claude-code-session-id").map(String::as_str).filter(|id| api::named(id)).unwrap_or("unnamed");
     let record = serde_json::to_value(&exchange).expect("an exchange is JSON");
     app.hub.send(Routed::Exchange(session.into(), record)).expect("the hub runs");
     Ok(())
+}
+
+fn header_is_image(kind: Option<&str>) -> bool {
+    kind.is_some_and(|k| k.trim_start().get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/")))
+}
+
+/// Don't duplicate inline images in the gateway recording. Preserve non-image JSON and SSE
+/// verbatim, including line endings, without touching the bytes the client received.
+fn recorded_answer(answer: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(answer);
+    if !raw.contains("image") { return raw.into_owned() }
+    if let Ok(mut value) = json::parse(answer) {
+        return if image::redact(&mut value) { json::to_string(&value) } else { raw.into_owned() };
+    }
+    raw.split_inclusive('\n').map(|line| {
+        if let Some(data) = line.strip_prefix("data:") && let Ok(mut value) = json::parse(data.as_bytes())
+            && image::redact(&mut value) {
+            format!("data: {}\n", json::to_string(&value))
+        } else { line.to_string() }
+    }).collect()
 }
 
 /// A failure as the Messages API words its own, of its `kind` (api_error, which a client tries again, or
@@ -158,4 +184,19 @@ fn fold(app: &App, name: &str, headers: &HashMap<String, String>, body: &[u8]) -
     let (answer, compiled) = channel();
     app.ask_session(name, |numbered| Msg::Job(Job::Fold { claude_session, body, answer }, numbered));
     compiled.recv().unwrap_or(Ok(None)) // the turn ended first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_with_images_are_recorded_without_the_bytes() {
+        let image = r#"{"type":"image","source":{"type":"base64","data":"example-payload"}}"#;
+        let event = format!("event: content_block_start\ndata: {{\"content_block\":{image}}}\n\ndata: [DONE]\n\n");
+        assert!(!recorded_answer(image.as_bytes()).contains("example-payload"));
+        let recorded = recorded_answer(event.as_bytes());
+        assert!(!recorded.contains("example-payload"));
+        assert!(recorded.ends_with("data: [DONE]\n\n"));
+    }
 }

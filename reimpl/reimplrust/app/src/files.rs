@@ -8,8 +8,7 @@
 //! the page can (approving calls, turning the guard off), since a request from it carries no
 //! x-connectome header without a CORS preflight, which this server never answers.
 
-use crate::{tools::image, App};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use crate::{work::Setup, App};
 use connectome::{json::Json, store::Session};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::{fs::File, io::{self, Read, Write}, path::{Path, PathBuf}};
@@ -78,18 +77,18 @@ fn serve_with(path: &str, query: &str, stream: &mut dyn Write, resolve: impl Fn(
     io::copy(&mut f, stream).map(drop)
 }
 
-/// Show exactly what a successful image call returned, even after the temporary file is deleted.
-/// Never expose /tmp as a web root, or trust a log's claimed media type in a response header.
-pub fn preview(s: &Session, message: u64, block: usize, stream: &mut dyn Write) -> io::Result<()> {
+/// Reopen only a successful call's original file, with the current sandbox and image settings.
+/// The request never supplies a file path. A change of contents or permissions is a missing preview.
+pub fn preview(app: &App, name: &str, s: &Session, message: u64, block: usize, stream: &mut dyn Write) -> io::Result<()> {
     let missing = |out: &mut dyn Write| refuse(out, "404 Not Found", "no image in this result");
     if message >= s.count("messages") { return missing(stream) }
     let record = s.read("messages", message);
     let result = &record["content"][block];
     if result.kind() != "tool_result" || result["isError"] == true { return missing(stream) }
-    let Some(data) = result["content"].arr().iter().find(|p| p.kind() == "image")
-        .and_then(|p| p["source"]["data"].as_str()).filter(|b| b.len() <= 5 << 20) else { return missing(stream) };
-    let Ok(bytes) = STANDARD.decode(data) else { return missing(stream) };
-    let Some(kind) = image::media_type(&bytes) else { return missing(stream) };
+    let Some(part) = result["content"].arr().iter().find(|p| p.kind() == "image" && p["source"].kind() == "file")
+        else { return missing(stream) };
+    let Some((kind, bytes)) = Setup::new(app, name).ok().and_then(|setup| setup.llm.images.original(&part["source"]))
+        else { return missing(stream) };
     stream.write_all(head("200 OK", kind, Some(bytes.len() as u64)).as_bytes())?;
     stream.write_all(&bytes)
 }
@@ -103,7 +102,8 @@ fn within(app: &App, path: &str) -> Option<PathBuf> {
 
 fn head(status: &str, kind: &str, length: Option<u64>) -> String {
     let length = length.map_or(String::new(), |n| format!("content-length: {n}\r\n"));
-    format!("HTTP/1.1 {status}\r\ncontent-type: {kind}\r\n{length}content-security-policy: {SANDBOX}\r\nx-content-type-options: nosniff\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n")
+    let cache = if kind.starts_with("image/") { "no-store" } else { "no-cache" };
+    format!("HTTP/1.1 {status}\r\ncontent-type: {kind}\r\n{length}content-security-policy: {SANDBOX}\r\nx-content-type-options: nosniff\r\ncache-control: {cache}\r\nconnection: close\r\n\r\n")
 }
 
 fn page(stream: &mut dyn Write, html: &str) -> io::Result<()> {

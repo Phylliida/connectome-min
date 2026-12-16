@@ -76,7 +76,7 @@ fn looping(reasoning: &str) -> bool {
 pub struct Setup {
     pub settings: SessionSettings,
     pub boards: Vec<String>,
-    llm: Llm,
+    pub llm: Llm,
     pub tools: Toolbox,
     prompt: Value,
     definitions: Option<Value>,
@@ -93,11 +93,12 @@ impl Setup {
         let (all, settings) = (app.settings()?, app.profile(name)?);
         let p = all.providers.get(&settings.provider).ok_or_else(|| format!("no provider {} in settings.json", settings.provider))?;
         let chatgpt = p.chatgpt.as_ref().map(|a| (crate::chatgpt::Plan::new(app, &settings.provider), a.session_id(name)));
-        let llm = Llm { chatgpt, base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
         let boards = boards::of(app, &settings);
         let reach: Vec<PathBuf> = boards.iter().map(|b| app.board_path(b)).collect();
         let s = app.session(name);
         let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
+        let images = image::Sources::new(settings.workspace.clone().filter(|_| settings.images), reach.clone(), app.limit, sandbox.clone());
+        let llm = Llm { images, chatgpt, base: p.base.clone(), key: p.key.clone(), agent: app.agent.clone(), spent: Default::default() };
         let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, name, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + jobs::native(app, name, &settings) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
         let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, &all, &tools, &prompt);
@@ -496,11 +497,12 @@ impl Worker<'_> {
         self.deliver()?;
         self.logged();
         let mut routing = crate::responses::TurnState::default();
+        let mut outgoing = image::Outgoing::new();
         let mut loops = 0; // replies in a row whose reasoning looped
         let mut nudges = 0; // requests in a row ChatGPT blocked, each answered with a "." (BLOCKED)
         loop {
             if self.stopped() { return Err(STOPPED.into()) }
-            let stepped = match self.step(&mut routing) {
+            let stepped = match self.step(&mut routing, &mut outgoing) {
                 Err(why) if why.starts_with("ChatGPT") && why.contains(BLOCKED) && nudges < NUDGES => {
                     nudges += 1;
                     self.event(Event::Retry { n: nudges, of: NUDGES, why: format!("{why}; sending \".\" and asking again") });
@@ -606,16 +608,19 @@ impl Worker<'_> {
     /// One step: the context compiles and streams into a request, the reply streams to the pages and
     /// joins the log, and the tools it calls run, their results joining the log; then memories form.
     /// How it ended.
-    fn step(&self, routing: &mut crate::responses::TurnState) -> Result<Stepped, String> {
-        let (s, setup) = (&self.s, Setup::new(self.app, self.name)?);
+    fn step(&self, routing: &mut crate::responses::TurnState, outgoing: &mut image::Outgoing) -> Result<Stepped, String> {
+        let (s, mut setup) = (&self.s, Setup::new(self.app, self.name)?);
         let (cfg, reserve) = (&setup.settings.config, setup.settings.reserve);
         if s.last("prompt").as_ref() != Some(&setup.prompt) { // its first request's, which every request after carries, with the tools it gained since (context.rs)
             s.append("prompt", setup.prompt.clone());
         }
-        let mut turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
+        // Only the next request has the fileless images returned by MCP. Subsequent requests
+        // see lightweight placeholders, just as the log and memory requests do.
+        let sending: f64 = outgoing.values().map(raw_tokens).sum();
+        let mut turns = self.compile(&setup, costs::unlearnt(s), sending)?;
         if self.update_context(&setup) { // changed with no message to go before, as between a step's calls and the next
             self.logged();
-            turns = self.compile(&setup, costs::unlearnt(s), setup.settings.fold_above)?;
+            turns = self.compile(&setup, costs::unlearnt(s), sending)?;
         }
         if let Some(fold) = costs::fold(s) { self.event(Event::Fold(fold)) }
         let head = setup.settings.request_head(&setup.settings.model, reserve, setup.system.as_deref(), setup.definitions.as_ref());
@@ -643,7 +648,9 @@ impl Worker<'_> {
             let kept = last.turns.iter().zip(&turns).take_while(|(a, b)| a.content == b.content).count(); // the same blocks are the same message, its marks aside
             splice(&setup, s, &head, &turns, kept, Copying::Fold(last), &mut Reader::new(s, false))
         });
+        setup.llm.images.outgoing = std::mem::take(outgoing);
         let reply = setup.llm.messages(head.clone(), &turns, &mut Reader::new(s, false), Some(routing), piece, &|| self.stopped(), retrying);
+        setup.llm.images.outgoing.clear();
         let reply = reply.map_err(|why| if self.stopped() { STOPPED.into() } else { why })?;
         *self.sent.borrow_mut() = Some(Sent { head, turns });
         self.spend(&setup, For::Reply, spliced.into_iter().collect());
@@ -662,9 +669,10 @@ impl Worker<'_> {
             setup.tools.call(call, &|| self.stopped())
         }) };
         let results = calls.map(|call| if self.stopped() { tools::result(call, Err(STOPPED.into())) } else { run(call) });
-        let results: Vec<Value> = results.inspect(|result| self.event(Event::Result(brief(result.clone())))).collect();
+        let mut results: Vec<Value> = results.inspect(|result| self.event(Event::Result(brief(result.clone())))).collect();
         let called = !results.is_empty();
         if called {
+            *outgoing = image::separate(s.count("messages"), &mut results);
             append(s, &obj! {"participant" => "user", "content" => results}, cfg);
             self.logged();
             if !setup.boards.is_empty() { // what its calls changed on its boards is its doing
@@ -677,7 +685,8 @@ impl Worker<'_> {
         Ok(Stepped::Called)
     }
 
-    /// The context for a request that carries `setup.overhead` besides it (the system prompt and tools),
+    /// The context for a request that carries `setup.overhead` besides it (the system prompt and tools)
+    /// and `sending` tokens of fileless image results not kept in history,
     /// compiled from the log (its caller tells the pages how it folded, costs::fold): past `fold_above` (a prompt) it folds, down to
     /// fold_to, as many memories forming first as that takes, and never unfolds (Fit::unfolds): neither back
     /// up to fold_to when a fold went under it, nor to fill room it has (the library's config.unfold_below
@@ -686,7 +695,7 @@ impl Worker<'_> {
     /// sit under fold_to, as its last fold left it. `reported` is the prompt the last request
     /// carried, by its provider's count, unless a compile has learnt from it. A step's request is compiled
     /// so, and a Claude Code session's (claude_fold.rs).
-    pub fn compile(&self, setup: &Setup, reported: Option<f64>, fold_above: f64) -> Result<Vec<Turn>, String> {
+    pub fn compile(&self, setup: &Setup, reported: Option<f64>, sending: f64) -> Result<Vec<Turn>, String> {
         let (s, cfg, reserve) = (&self.s, &setup.settings.config, setup.settings.reserve);
         let (reported, last) = (reported.map(|prompt| prompt - setup.overhead), current(s));
         // how much bigger that context was than its compile thought, in a sample calibration learns
@@ -694,10 +703,10 @@ impl Worker<'_> {
         let lag = reported.map(|u| u / last.armed).filter(|r| (1.0..=1.8).contains(r)).unwrap_or(1.0);
         // what the context may take: the window less what every request carries and the reply, smaller by the
         // lag, so the request and its answer fit even at the library's grace over budget
-        let room = (setup.settings.window - setup.overhead - reserve) / lag / (1.0 + cfg.over_budget_grace);
+        let room = (setup.settings.window - setup.overhead - sending - reserve) / lag / (1.0 + cfg.over_budget_grace);
         // past fold_above (a prompt, so less what every request carries, and the lag) it folds, down to fold_to
-        let context = |prompt: f64| ((prompt - setup.overhead) / lag).min(room);
-        let over = context(fold_above);
+        let context = |prompt: f64| ((prompt - setup.overhead - sending) / lag).min(room);
+        let over = context(setup.settings.fold_above);
         let to = context(setup.settings.fold_to).min(over);
         let fit = Fit { over, to, limit: (room * (1.0 + cfg.over_budget_grace)).floor(), reach: true, unfolds: false };
         let mut compiled = select(s, &fit, reported.map_or(last, |u| last.observe(u)), cfg);

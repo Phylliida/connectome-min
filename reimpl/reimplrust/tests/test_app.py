@@ -847,6 +847,8 @@ def tooled(tls, ca, baseline) -> str:
         if (got.get('content'), got.get('is_error')) != ('the user has turned questions off', True) or len(seen['asked']) != asked or 'ask_user' not in seen['requests'][-1][1] \
                 or 'ask_user (the user has turned questions off)' not in said:
             raise SystemExit(f'with questions off, ask_user gave {got}, the context message says {said!r}')
+        if b'iVBORw0KGgo=' in Path(root, 'tools', 'messages.jsonl').read_bytes():
+            raise SystemExit('an MCP image was copied into the log')
         allowed = json.loads(Path(root, 'tools', 'session_settings.json').read_text())['allow']
         if allowed != ['picture'] or call(port, '/api/s/tools')['settings']['allow'] != ['picture'] or call(port, '/api/s/bare')['settings']['allow']:
             raise SystemExit(f'always allowed: {allowed}, in the session only')
@@ -2376,6 +2378,12 @@ def gatewayed(tls, ca) -> str:
         leaked = [str(f) for f in Path(root).rglob('*') if f.is_file() and b'secret-' in f.read_bytes()]
         if leaked:
             raise SystemExit(f'credentials written to {leaked}')
+        # The gateway forwards images, but never puts a second copy in its recording.
+        image = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'iVBORw0KGgo='}}
+        picture = json.dumps({'model': 'claude-test', 'messages': [{'role': 'user', 'content': [image, image]}]}).encode()
+        through('POST', '/gateway/v1/messages', picture, sent).read()
+        if forwarded[-1][3] != picture or 'iVBORw0KGgo=' in json.dumps(recorded('abc-123', 4)):
+            raise SystemExit('the gateway changed or recorded an image')
         return f'{len(forwarded)} requests through the gateway'
     finally:
         app.terminate()
@@ -2769,8 +2777,8 @@ def attached(tls, ca) -> str:
 
 
 def file_views(port, root, work, sandbox):
-    """A session-scoped file URL follows the session's workspace. An image preview instead
-    follows the approved result, not whatever now lives at its path."""
+    """File links follow a change of workspace; images hold no stored bytes. A missing,
+    replaced or no-longer-readable image is unavailable on the page and in later requests."""
     call(port, '/api/sessions', {'name': 'art', 'workspace': work})
     settings = lambda **changes: call(port, '/api/s/art/settings', changes)
     settings(images=True, allow=['read_image'], sandbox=True)
@@ -2792,7 +2800,7 @@ def file_views(port, root, work, sandbox):
         raise SystemExit('changing a workspace did not update only that session’s file links')
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         png = Path(tmp, 'preview.png')
-        data = b'\x89PNG\r\n\x1a\nsample'
+        data = b'\x89PNG\r\n\x1a\n' + b'sample' * 1024
         png.write_bytes(data)
         Path(tmp, 'outside.png').symlink_to('/etc/hostname')
         def images(*paths):
@@ -2809,13 +2817,42 @@ def file_views(port, root, work, sandbox):
         if fetched(port, str(png))[0] != 404 or fetched(port, '/api/s/art/paths' + str(png))[0] != 404:
             raise SystemExit('the temporary file itself was served')
         saved = results[1]['preview']
-        png.unlink()
         url = '/api/s/art/image?' + urllib.parse.urlencode(saved)
         with urllib.request.urlopen(f'http://127.0.0.1:{port}{url}', timeout=10) as r:
-            if r.headers['Content-Type'] != 'image/png' or r.read() != data:
-                raise SystemExit('the card lost its image when the temporary file was deleted')
+            if r.headers['Content-Type'] != 'image/png' or r.headers['Cache-Control'] != 'no-store' or r.read() != data:
+                raise SystemExit('the original image must be available without caching')
         if fetched(port, url.replace('block=1', 'block=0'))[0] != 404:
             raise SystemExit('a failed read had an image preview')
+        encoded = base64.b64encode(data)
+        if encoded.decode() != seen['results'][-1][1]['content'][1]['source']['data']:
+            raise SystemExit('the model did not receive the image')
+        record = json.loads(Path(root, 'art', 'messages.jsonl').read_text().splitlines()[saved['message']])
+        ref = record['content'][saved['block']]['content'][1]['source']
+        if ref['type'] != 'file' or ref['encodedBytes'] != len(encoded) or 'data' in ref:
+            raise SystemExit('read_image stored data rather than a file reference')
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/s/art/export', timeout=10) as exported:
+            if encoded in exported.read():
+                raise SystemExit('session export embedded an image')
+        if any(encoded in f.read_bytes() or data in f.read_bytes() for f in Path(root).rglob('*') if f.is_file()):
+            raise SystemExit('the session saved the image in a log or a separate file')
+        call(port, '/api/sandbox', sandbox)
+        if fetched(port, url)[0] != 404:
+            raise SystemExit('preview bypassed a sandbox change')
+        call(port, '/api/sandbox', {**sandbox, 'ro': sandbox['ro'] + [tmp]})
+        png.write_bytes(data[:-1] + b'!')   # same path, type and length but not the image that was read
+        if fetched(port, url)[0] != 404:
+            raise SystemExit('a different image was served as the original')
+        png.write_bytes(data)
+        if fetched(port, url)[0] != 200:
+            raise SystemExit('the original file was not read again')
+        png.unlink()
+        if fetched(port, url)[0] != 404:
+            raise SystemExit('the preview survived removal of the original file')
+        seen['wire'] = []
+        say(port, 'art', 'echo after removal')
+        latest = next(req for kind, req in seen.pop('wire') if kind == 'messages' and not req.get('tool_choice'))
+        if '[image unavailable]' not in json.dumps(latest) or encoded.decode() in json.dumps(latest):
+            raise SystemExit('the model was not told about the missing image')
         call(port, '/api/sandbox', sandbox)
 
 def scheduled(tls, ca) -> str:

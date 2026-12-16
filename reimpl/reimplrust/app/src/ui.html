@@ -185,6 +185,7 @@ h2 a.button { margin-top: 0; font-size: 12px; text-transform: none; letter-spaci
 .group summary { cursor: pointer; padding: 4px 0; list-style: none; }   /* a click on the header folds its group; no arrow */
 .group summary::-webkit-details-marker { display: none; }
 .group summary small { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+details.tool img.looked:not([src]) { display: none; }
 details.tool img.looked { display: block; max-width: 100%; max-height: 60vh; margin: 6px 0; border-radius: 6px; }
 #recent .more { margin: 2px 6px 4px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
 
@@ -1968,11 +1969,11 @@ const views = {
   web_search: ({ query = '' }) => [html`<span class="query">${ICONS.search()}${query}</span>`],
   edit: (input, result) => [`edit ${input.path ?? ''}`, html`<${Change} edit=${input} result=${result} />`],
   read_image: ({ path = '' }, result) => {
-    // Only load a completed call's own image, never an arbitrary path before approval.
+    // The card requests the original on each opening. Missing or changed images stay hidden.
     const saved = !result?.isError && result?.preview;
     const url = saved && `/api/s/${current()}/image?message=${saved.message}&block=${saved.block}`;
     return [`read_image ${path}`, url && html`<a href=${url} target="_blank" rel="noreferrer">
-      <img class="looked" loading="lazy" src=${url} alt=${'Preview of ' + path} /></a>`];
+      <img class="looked" alt=${'Preview of ' + path} onError=${e => e.currentTarget.removeAttribute('src')} /></a>`];
   },
   Bash: (input) => views.bash(input),
   WebSearch: (input) => views.web_search(input),
@@ -1998,7 +1999,14 @@ function Card({ call, result, asking, running }) {
   const text = result && said(result), failed = result?.isError ? ' failed' : '';
   const answer = (answer, label) => html`<button data-answer=${answer} onClick=${() => approve(call.id, answer)}>${label}</button>`;
   const flagged = asking && page.live?.asked.get(call?.id)?.why;   // the guard asks (guard.rs): always allowing the tool wouldn't stop it asking
-  return html`<details class=${'tool' + failed} id=${call && 'call-' + call.id} data-kind=${call ? 'tool_use' : 'tool_result'} open=${!result || body?.type === Change}>
+  const preview = e => {
+    const card = e.currentTarget, img = card.querySelector('img.looked');
+    if (!img) return;
+    // Firefox can reuse a decoded image within the same document even with no-store.
+    if (card.open) img.src = `${img.parentElement.href}&opened=${Date.now()}`;
+    else img.removeAttribute('src');
+  };
+  return html`<details onToggle=${call?.name === 'read_image' ? preview : null} class=${'tool' + failed} id=${call && 'call-' + call.id} data-kind=${call ? 'tool_use' : 'tool_result'} open=${!result || body?.type === Change}>
     <summary>${head}${result && html`<span class="out"> → ${text.split('\n')[0].slice(0, 100)}</span>`}</summary>
     ${body}
     ${flagged && !result && html`<div class="warn guard">⚠ ${flagged}</div>`}

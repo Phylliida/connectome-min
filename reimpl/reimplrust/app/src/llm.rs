@@ -14,6 +14,7 @@ use std::{io::{self, BufRead, BufReader, BufWriter, Write}, iter::Sum, ops::Add,
 use ureq::tls::{PemItem, TlsConfig};
 
 pub struct Llm {
+    pub images: crate::tools::image::Sources,
     pub chatgpt: Option<(crate::chatgpt::Plan, String)>,
     pub base: String, // e.g. https://api.anthropic.com
     pub key: String,
@@ -128,7 +129,7 @@ impl Llm {
         let (body, out) = io::pipe().map_err(|e| lasting(e.to_string()))?;
         let response = std::thread::scope(|scope| {
             let sent = scope.spawn(|| request.send(ureq::SendBody::from_owned_reader(body)));
-            let written = write_body(BufWriter::new(out), head, turns, reader); // the pipe closes as it returns
+            let written = write_body(BufWriter::new(out), head, turns, reader, &self.images); // the pipe closes as it returns
             match (sent.join().expect("the sending thread"), written) {
                 (Err(e), _) => Err(Failed::from(format!("{url}: {e}"))),
                 (_, Err(e)) => Err(lasting(format!("{url}: writing the request: {e}"))),
@@ -170,14 +171,14 @@ impl Llm {
         let base = self.base.trim_end_matches('/');
         let url = format!("{}/kv/splice", base.strip_suffix("/v1").unwrap_or(base));
         let mut body = b"{\"format\":\"anthropic\",\"request\":".to_vec();
-        write_body(&mut body, head, turns, reader).map_err(|e| e.to_string())?;
+        write_body(&mut body, head, turns, reader, &self.images).map_err(|e| e.to_string())?;
         body.extend(b",\"sources\":[");
         for (i, source) in sources.iter().enumerate() {
             body.extend(if i > 0 { &b","[..] } else { b"" });
             match source {
                 Source::Request(head, turns) => {
                     body.extend(b"{\"request\":");
-                    write_body(&mut body, head, turns, reader).map_err(|e| e.to_string())?;
+                    write_body(&mut body, head, turns, reader, &self.images).map_err(|e| e.to_string())?;
                     body.extend(b"}");
                 }
                 Source::Reply(text) => body.extend(json::to_string(&obj! {"reply" => text.as_str()}).as_bytes()),
@@ -451,7 +452,7 @@ pub fn carried(t: &Turn, reasoning: bool) -> Vec<&Block> {
 /// reasoned (it looped, work.rs's looping, or ran out of tokens, or was cut or stopped), which
 /// Continue goes on from: left empty, it would go, and Continue would send the request it came from
 /// again. A turn's cache breakpoint marks its last block.
-fn write_body(mut out: impl Write, head: &Value, turns: &[Turn], reader: &mut Reader) -> io::Result<()> {
+fn write_body(mut out: impl Write, head: &Value, turns: &[Turn], reader: &mut Reader, images: &crate::tools::image::Sources) -> io::Result<()> {
     let reasoned = |i: usize, t: &Turn| i + 1 == turns.len() && carried(t, false).is_empty();
     let turns: Vec<(&Turn, Vec<&Block>)> = turns.iter().enumerate().map(|(i, t)| (t, carried(t, reasoned(i, t)))).filter(|(_, blocks)| !blocks.is_empty()).collect();
     let head = json::to_string(head);
@@ -467,7 +468,7 @@ fn write_body(mut out: impl Write, head: &Value, turns: &[Turn], reader: &mut Re
         });
         for (j, (b, mark)) in blocks.enumerate() {
             out.write_all(if j > 0 { b"," } else { b"" })?;
-            json::write(&to_api(reader.load(b), mark), &mut out)?;
+            json::write(&to_api(images.wire(b, reader.load(b)), mark), &mut out)?;
         }
         out.write_all(b"]}")?;
     }

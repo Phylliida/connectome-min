@@ -56,9 +56,10 @@ pub fn density_tokens(text: &str) -> f64 {
     (units as f64 / if (n - prose) as f64 / n as f64 > 0.12 { DENSE } else { PROSE }).ceil()
 }
 
-/// An image block's base64 length (imageBlockBytes); 0 for anything else.
+/// The base64 length (imageBlockBytes). A host keeping only a reference records this separately.
 pub fn image_bytes(b: &Value) -> usize {
-    b["source"]["data"].as_str().map_or(0, js_len)
+    let source = &b["source"];
+    source["data"].as_str().map(js_len).unwrap_or_else(|| source["encodedBytes"].as_u64().unwrap_or(0) as usize)
 }
 
 /// Where a block's content is: in a record on disk (file, record id, block index, and the images

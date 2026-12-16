@@ -357,8 +357,7 @@ add any sandbox mounts or extend `edit`'s reach. It returns the path followed by
 JPEG and GIF, what both the Messages API and llama.cpp's server take, of up to 3.75 MB, 5 MB in
 base64 as the API allows, and refuses the rest, since an image a provider can't take would fail every
 request after it; off by default for the same reason, for models that take no images. Opening a successful
-call's card loads the image from its logged result, so the preview survives a workspace move or the
-temporary file disappearing. This doesn't expose `/tmp` as a web directory), `web_search` (failing unless settings.json's `search` names where to search, the same tool in every session whatever its model, and given to Claude Code sessions as `mcp__connectome__web_search`: on a SearXNG server, a query asked through its JSON
+call's card rereads the original file without exposing `/tmp` as a web directory), `web_search` (failing unless settings.json's `search` names where to search, the same tool in every session whatever its model, and given to Claude Code sessions as `mcp__connectome__web_search`: on a SearXNG server, a query asked through its JSON
 API, which its settings.yml must allow by listing `json` in `search.formats`, the pages found given
 back as text, each one's title, address, date when known and excerpt, one search every 10 s at most, across all sessions, a call waiting for its turn; on a ChatGPT account, a request to its fast model (`gpt-6-luna`, else `gpt-5.6-luna`, else its first) at low effort with OpenAI's hosted web search, whose report of what the sources say comes back as text, followed by the pages it cites, on the account's plan and not in the session's costs), `ask_user` (failing while the
 session's `questions` is off: one to four questions, each with two to four options to pick, one or
@@ -373,6 +372,15 @@ be listed is stopped), in the usual format:
 ```json
 {"mcpServers": {"NAME": {"command": "...", "args": ["..."], "env": {"KEY": "..."}}}}
 ```
+
+Image handling: `read_image` records the path, media type, encoded size for the context budget and
+SHA-256 fingerprint, not the bytes. There is no image cache. A request or preview that needs the image
+rereads it under the session's current permissions. If the file was removed or changed, or can no
+longer be read, the preview stays hidden and the model sees `[image unavailable]` instead. The page
+requests the original on each opening and the response says `Cache-Control: no-store`. An inline
+MCP image with no file goes to the next inference only. Connectome strips inline images from its
+Claude Code logs, gateway recordings, and session imports and exports. It doesn't rewrite old logs,
+remove original files (including uploads), or control what external clients or providers keep.
 
 The prompt (`app/src/context.rs`): a session's requests carry its system prompt and every tool's
 definition (those above, a partner's `message` and `finish`, `message_channel`, the jobs' `run_job`, `jobs` and `stop_job`, and the MCP servers')
@@ -618,8 +626,8 @@ its body byte for byte: a subagent's (`x-claude-code-agent-id`), one of another 
 back as it arrives, with its status and headers. Each exchange joins
 `ROOT/.gateway/SESSION/exchanges.jsonl` (SESSION is the request's `x-claude-code-session-id`, or
 `unnamed`): `{id, at, method, path, headers, body, folded, status, answer_headers, answer, failed}`,
-the body as it went upstream, `folded` if compiled, its `authorization` and `x-api-key` left out. A
-record holds the whole request, which for Claude Code is its whole conversation, so a long session's
+`folded` if compiled, its `authorization`, `x-api-key` and inline image payloads left out. A
+record otherwise holds the whole request, which for Claude Code is its whole conversation, so a long session's
 recording grows fast; a request to the gateway takes 1 GiB at most.
 
 Claude Code sessions (`app/src/claude.rs`) take their turns in Claude Code: a provider in

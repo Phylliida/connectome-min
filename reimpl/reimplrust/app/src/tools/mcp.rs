@@ -224,6 +224,10 @@ fn block(c: &Value) -> Value {
     match c.kind() {
         "text" => obj! {"type" => "text", "text" => c["text"].clone()},
         "image" => obj! {"type" => "image", "source" => obj! {"type" => "base64", "mediaType" => c["mimeType"].clone(), "data" => c["data"].clone()}},
-        _ => obj! {"type" => "text", "text" => json::to_string(c)},
+        _ => {
+            let mut shown = c.clone();
+            super::image::redact(&mut shown); // embedded image resources, before turning them into text
+            obj! {"type" => "text", "text" => json::to_string(&shown)}
+        }
     }
 }

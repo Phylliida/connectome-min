@@ -7,7 +7,7 @@
 //! imported, it has no partner, Claude Code's session (which Claude Code keeps on this computer), nor
 //! channels or boards this server hasn't; its jobs, uploads and workspace are where they were.
 
-use crate::{api::named, settings::{self, SessionSettings}, App};
+use crate::{api::named, tools::image, settings::{self, SessionSettings}, App};
 use connectome::{json::{self, Value}, obj, store::Session};
 use std::{collections::BTreeSet, fs, io::{self, BufRead, Write}, path::Path};
 
@@ -27,7 +27,8 @@ pub fn write(app: &App, name: &str, out: &mut dyn Write) -> io::Result<()> {
         let n = s.count(&file);
         if n == 0 { continue }
         writeln!(out, "{}", json::to_string(&obj! {"file" => file.as_str(), "records" => n}))?;
-        for record in s.span(&file, 0, n - 1) {
+        for mut record in s.span(&file, 0, n - 1) {
+            image::redact(&mut record); // older sessions may still have embedded images
             writeln!(out, "{}", json::to_string(&record))?;
         }
     }
@@ -87,9 +88,9 @@ fn read_into(app: &App, dir: &Path, from: &mut dyn BufRead) -> Result<Value, Str
         let mut out = io::BufWriter::new(fs::File::create(dir.join(format!("{file}.jsonl"))).map_err(|e| format!("can't write {file}: {e}"))?);
         for id in 0..n {
             let record = lines.next().ok_or(format!("the file ends {id} records into {file}'s {n}: it was cut short"))??;
-            if json::parse(&record).ok().and_then(|r| r["id"].as_u64()) != Some(id) {
-                return Err(format!("{file}'s record {id} isn't one: the file was changed or cut short"));
-            }
+            let mut value = json::parse(&record).ok().filter(|r| r["id"].as_u64() == Some(id))
+                .ok_or_else(|| format!("{file}'s record {id} isn't one: the file was changed or cut short"))?;
+            let record = if image::redact(&mut value) { json::to_string(&value).into_bytes() } else { record };
             out.write_all(&record).and_then(|()| out.write_all(b"\n")).map_err(|e| format!("can't write {file}: {e}"))?;
         }
         out.flush().map_err(|e| format!("can't write {file}: {e}"))?;

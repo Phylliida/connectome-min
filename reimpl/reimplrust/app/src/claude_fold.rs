@@ -39,7 +39,7 @@ impl Worker<'_> {
         setup.overhead = density_tokens(&json::to_string(&body["system"])) + density_tokens(&json::to_string(&body["tools"])) + unlogged;
         // 1) the context, folding past fold_above, mid-turn too, as a step's does, as many memories forming first as
         //    that takes, so a long turn never gets past it (Claude Code's own messages since its last memory stay)
-        let turns = self.compile(&setup, reported, setup.settings.fold_above)?;
+        let turns = self.compile(&setup, reported, 0.0)?;
         if let Some(fold) = costs::fold(&self.s) { self.event(Event::Fold(fold)) }
         // 2) the part of it up to its last memory, and where Claude Code's messages take up the log after it; if
         //    that memory holds the newest messages too (a result past recent_window_tokens closes a chunk with all
@@ -87,7 +87,7 @@ impl Worker<'_> {
         let mut rendered: Vec<Value> = vec![];
         for t in ahead {
             let role = if t.participant == "assistant" { "assistant" } else { "user" };
-            let blocks: Vec<Value> = llm::carried(t, false).into_iter().map(|b| llm::to_api(reader.load(b), false)).collect();
+            let blocks: Vec<Value> = llm::carried(t, false).into_iter().map(|b| llm::to_api(setup.llm.images.wire(b, reader.load(b)), false)).collect();
             match rendered.last_mut() {
                 _ if blocks.is_empty() => {}
                 Some(last) if last["role"] == role => last["content"].as_array_mut().expect("a message's blocks").extend(blocks),
