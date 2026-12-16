@@ -89,3 +89,32 @@ test("a Claude Code session's panel shows no ChatGPT usage, even after its searc
   app.state.settings.provider = 'deepseek';
   assert.notEqual(app.UsagePanel({}), null);
 });
+
+test('Codex checks use just the selected connection, omit expired measurements and discard late replies', async () => {
+  const code = ui.slice(ui.indexOf('const windowName = '), ui.indexOf("// the session's main settings"));
+  const calls = [], pending = [];
+  const CodexLimits = vm.runInNewContext(code + '\nCodexLimits', {
+    html, Component: class { setState(patch) { Object.assign(this.state, patch); } },
+    document: {visibilityState: 'visible', removeEventListener() {}}, clearInterval() {},
+    until: () => 'in 2h', ago: () => 'just now',
+    api(path, body) { calls.push([path, body.provider, body.connection]); return new Promise(ok => pending.push(ok)); },
+  });
+  const view = provider => Object.assign(new CodexLimits(), {props:{provider, connection:`${provider}-id`}, state:{}});
+  const a = view('first'), b = view('next');
+  const former = a.load(false);
+  a.componentWillUnmount();
+  const latter = b.load(false);
+  assert.deepEqual(calls, [['/api/chatgpt/limits','first','first-id'],['/api/chatgpt/limits','next','next-id']]);
+  pending[1]({at: 100, matched: false, windows: [
+    {slot:'primary', minutes:300, used:0, reset:4102444800},
+    {slot:'secondary', minutes:10080, used:77, reset:100},
+  ]});
+  pending[0]({at: 100, matched: true, windows: [{slot:'primary', minutes:300, used:91}]});
+  await Promise.all([former, latter]);
+  assert.equal(a.state.data, undefined);
+  const panel = text(b.render(b.props, b.state));
+  assert.match(panel, /5-hour 0 *% used Resets in 2h/);
+  assert.match(panel, /Weekly Reset time passed/);
+  assert.match(panel, /workspace not verified/);
+  assert.doesNotMatch(panel, /(91|77) *%/);
+});

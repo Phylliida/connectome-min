@@ -147,6 +147,38 @@ provider add no ChatGPT credits. The panel reads local logs and makes no model
 or account requests. [Check plan usage](https://chatgpt.com/settings/usage) opens
 the account dashboard for actual plan limits.
 
+### Codex limits for the selected ChatGPT provider
+
+The **Codex limits** row under the session's provider and model shows percentages used and reset
+times as reported by the local Codex CLI, not calculated from tracked credits. These are Codex's
+windows; the ChatGPT app may impose a separate limit on Connectome. **Manage usage** still opens
+the ChatGPT dashboard. Changing the provider discards that display, even if a check is in progress.
+
+With `codex` on the server's PATH, **Check limits** asks its signed-in account on demand. For
+automatic checks when the sidebar is visible (on selection, then once a minute), set the server's
+`CONNECTOME_CODEX_BIN` to the absolute executable path, or add `ROOT/codex.json` (`{}` uses PATH).
+An example with optional, separate Codex profiles for two providers:
+
+```json
+{
+  "binary": "/absolute/path/to/codex",
+  "homes": {
+    "ChatGPT (one@example.org)": "/home/user/.codex",
+    "ChatGPT (two@example.org)": "/home/user/.codex-other"
+  }
+}
+```
+
+Only the server operator should be able to write this file. The environment variable overrides
+`binary`. The `homes` keys are exact provider names, the values absolute `CODEX_HOME` directories
+already signed in through Codex. Unlisted providers use the server's normal Codex profile. The
+server checks email and, when supplied, workspace identity. A mismatch shows no percentages; if the
+ChatGPT connection has no workspace ID the page labels the match as email only. A check uses only
+`account/read` and `account/rateLimits/read` after initializing `codex app-server` over stdio.
+It makes no model request, sends no conversation or Connectome credentials, and doesn't change the
+provider used for inference. Recent checks are cached in memory for up to 50 seconds; manual refresh
+can recheck after 5 seconds. No Codex install is needed to chat.
+
 ### Use your ChatGPT account
 
 Open **Settings → Providers → Continue with ChatGPT**. Complete sign-in on the computer

@@ -157,6 +157,14 @@ fn sign_in_and_turn_use_the_registered_plan() {
     let session_id = account.chatgpt.as_ref().unwrap().session_id("chat");
     assert_eq!(account.models, vec!["model-a"]);
     assert_eq!(account.chatgpt.as_ref().unwrap().shown()["efforts"]["model-a"], json!(["low", "high"]));
+    // A stale tab must not check the account that now has the same provider name.
+    let mut reconnected = account.chatgpt.clone().unwrap();
+    let connection = reconnected.shown()["limits_id"].clone();
+    reconnected.grant.as_mut().unwrap().id_token = "different-login".into();
+    let other = reconnected.shown()["limits_id"].clone();
+    assert_ne!(connection, other);
+    let error = route(app, "limits", &json!({"provider":name,"connection":other})).unwrap_err();
+    assert!(error.contains("connection changed"));
     let public = all.shown().to_string();
     for secret in ["first-access", "first-refresh", "test-client", token["jwt"].as_str().unwrap()] {
         assert!(!public.contains(secret));

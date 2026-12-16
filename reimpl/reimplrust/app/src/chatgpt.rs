@@ -22,6 +22,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod limits;
+
 const ISSUER: &str = "https://auth.openai.com";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 pub const API: &str = "https://api.openai.com/v1";
@@ -67,8 +69,14 @@ impl Account {
         B64.encode(digest::digest(&digest::SHA256, identity.as_bytes()))
     }
 
+    // Reconnecting (even to a different workspace under the same provider name) must drop old limits.
+    fn limits_id(&self) -> String {
+        let id = json!([self.usage_id(), self.email, self.grant.as_ref().map(|g| &g.id_token)]).to_string();
+        B64.encode(digest::digest(&digest::SHA256, id.as_bytes()))
+    }
+
     pub fn shown(&self) -> Value {
-        json!({"email": self.email, "signed_in": self.grant.is_some(), "connected": self.grant.as_ref().is_some_and(Grant::enabled), "labels": self.labels, "efforts": self.efforts})
+        json!({"limits_id": self.limits_id(), "email": self.email, "signed_in": self.grant.is_some(), "connected": self.grant.as_ref().is_some_and(Grant::enabled), "labels": self.labels, "efforts": self.efforts})
     }
 }
 
@@ -658,6 +666,7 @@ fn disconnect(app: &App, name: &str) -> Result<String> {
 
 pub fn route(app: &App, action: &str, body: &Value) -> Result<Value> {
     match action {
+        "limits" => limits::limits(app, body),
         "start" => begin(app, body),
         "status" => poll(app, body["ticket"].as_str().ok_or("Missing sign-in ticket")?),
         "disconnect" => disconnect(app, body["provider"].as_str().ok_or("Missing ChatGPT provider")?)

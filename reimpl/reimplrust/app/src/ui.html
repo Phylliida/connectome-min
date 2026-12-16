@@ -312,8 +312,11 @@ form textarea { resize: vertical; min-height: 42px; }
 .stat { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
 .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 4px 0 12px; }
 .bar div { height: 100%; background: var(--accent); }
+.codex-limits { font-size: 12px; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--line); padding-bottom: 5px; }
+.codex-limits button { font-size: 12px; padding: 2px 7px; }
+.codex-limits .bar { height: 5px; margin: 0 0 7px; }
 .plan-usage { margin-bottom: 16px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.plan-usage a { color: var(--accent); }
+.plan-usage a, #session small a { color: var(--accent); }
 .plan-usage small { display: block; color: var(--muted); font-size: 12px; margin: 3px 0; }
 .plan-usage [role=alert] { color: var(--warn); }
 .plan-usage button, .plan-usage select { width: auto; font-size: 12px; padding: 3px 5px; border: 1px solid var(--line); background: var(--panel); border-radius: 5px; }
@@ -1602,6 +1605,64 @@ function reasoningEfforts(provider, model) {
   return advertised ? api.filter(e => advertised.includes(e)) : api;
 }
 
+// Codex reports its own windows, not the local credit estimates or a guaranteed allowance for this
+// app. Key the component by connection as well as provider: no stale result on a switch or sign-in.
+const windowName = ({minutes, slot}) => {
+  if (!minutes) return slot === 'primary' ? 'Primary' : 'Secondary';
+  if (minutes === 10080) return 'Weekly';
+  if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
+  if (minutes % 60 === 0) return `${minutes / 60}-hour`;
+  return `${minutes}-min`;
+};
+class CodexLimits extends Component {
+  componentDidMount() {
+    this.check = () => this.load(false);
+    document.addEventListener('visibilitychange', this.check);
+    this.timer = setInterval(this.check, 60000);
+    this.check();
+  }
+  componentWillUnmount() {
+    this.closed = true;
+    clearInterval(this.timer);
+    document.removeEventListener('visibilitychange', this.check);
+  }
+  async load(manual) {
+    if (this.busy || document.visibilityState !== 'visible') return;
+    if (!manual && this.manualOnly) { this.forceUpdate(); return; } // age/reset the display without starting Codex
+    this.busy = true;
+    this.setState({pending: true});
+    const {provider, connection} = this.props;
+    try {
+      const data = await api('/api/chatgpt/limits', {provider, connection, manual});
+      if (data.manual) this.manualOnly = true;
+      if (!this.closed) this.setState({data, error: null, pending: false});
+    } catch (e) {
+      if (!this.closed) this.setState({data: null, error: e.message, pending: false});
+    } finally { this.busy = false; }
+  }
+  render(_, {data, error, pending}) {
+    const windows = data?.windows;
+    return html`<div class="codex-limits">
+      <div class="usage-line"><b title="Reported by Codex. Connectome may have a separate app limit.">Codex limits</b>
+        ${windows && html`<small title=${new Date(data.at * 1000).toLocaleString()}>${ago(data.at)}</small>`}
+        <button type="button" onClick=${() => this.load(true)} disabled=${pending}>${pending ? 'Checking…' : windows ? 'Refresh' : 'Check limits'}</button>
+      </div>
+      ${error && html`<small role="status">${error}</small>`}
+      ${windows?.map(w => {
+        const expired = w.reset != null && w.reset * 1000 <= Date.now();
+        return html`<div key=${w.slot}>
+          <div class="usage-line"><span>${windowName(w)}</span>
+            ${expired ? html`<small>Reset time passed · refresh</small>` : html`<strong>${w.used}% used</strong>
+              ${w.reset && html`<small title=${new Date(w.reset * 1000).toLocaleString()}>Resets ${until(w.reset)}</small>`}`}
+          </div>
+          ${!expired && html`<div class="bar"><div style=${{width: `${w.used}%`}}></div></div>`}
+        </div>`;
+      })}
+      ${windows && !data.matched && html`<small>Email matches · workspace not verified</small>`}
+    </div>`;
+  }
+}
+
 // the session's main settings, as its file has them, each saved as it changes (tune), into the session
 // the form is for: a choice at once, typing once it pauses or leaves its field. A form's fields start
 // from what the page shows and are the user's from then on (default values: Preact sets `value` again
@@ -1630,6 +1691,8 @@ function SessionForm({ preset }) {
       ${efforts.map(e => html`<option value=${e} selected=${e === s.reasoning_effort}>${e}</option>`)}
     </select></label>`}
     ${pickedProvider?.chatgpt?.connected && html`<small>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></small>`}
+    ${!preset && page.panels.right && pickedProvider?.chatgpt?.connected && html`<${CodexLimits} key=${provider + ':' + pickedProvider.chatgpt.limits_id}
+      provider=${provider} connection=${pickedProvider.chatgpt.limits_id} />`}
     ${!preset && html`<label title="The folder its bash and edit work in; without one it has neither">Workspace <input name="workspace" list="folders" defaultValue=${s.workspace ?? ''} placeholder="none: no bash or edit" onFocus=${offer} onInput=${offer} /></label>`}
     <label><input name="sandbox" type="checkbox" defaultChecked=${!!s.sandbox} /> ${inClaude ? 'Put Claude Code in a sandbox' : 'Put bash calls in a sandbox'}</label>
     <label title="On, each shell command is checked before it runs: a risky one (git reset --hard, a recursive delete outside known-safe paths, a force push) asks you even if the tool is always allowed, and a destructive one (rm -rf ~, DROP TABLE, a download piped into a shell) is refused, the model told why. It reads commands as text, so it catches accidents, not a determined command; the sandbox is what bounds them"><input name="guard" type="checkbox" defaultChecked=${s.guard !== false} /> Guard: risky commands ask, destructive ones are refused</label>
