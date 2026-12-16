@@ -353,12 +353,13 @@ name and what it was forked from, its workspace and sandbox, its boards, channel
 tools it can't use and why, and, if you've changed its system prompt, the new one in full (its
 requests keep the first). Its sandbox line lists only the folders no later part of it names (a channel's, its logs, its schedule's). A new one is appended only when it would say what the last didn't: before a message joins the log (yours,
 its partner's, a channel's post or a board's notice), so the model reads it before what it's told, or
-as a step starts, when it changed with nothing to go before. It says only the parts that changed ("What's changed in your context…", and what's no
-longer so of a part that's gone), while the last whole one is still in the context raw, past every message a memory in the last compile
-took; once a memory has taken it, the next says all of it again. Each holds all its parts as they then read in a block of its own
-(`context_state`), which no request carries and the page doesn't show, so the server knows them again from the log after a restart. A memory taking the last one appends
-none: the model keeps what it said through the memory, and the same message again mid-conversation
-would read as news, as of a fork.
+as a step starts, when it changed with nothing to go before. Only the first context message
+introduces the session in full. All updates say only what changed, including what went away,
+even after a fold, fork or restart. A channel change already explains access to its posts and
+`message_channel`, so it doesn't repeat the sandbox or the disabled tools. Tool updates name only
+newly unavailable or enabled tools. Each message keeps the complete snapshot in a private block
+(`context_state`), which no request carries and the page doesn't show. The server compares with the
+last snapshot in the log, never with the subset of messages the model still sees.
 
 In a session's sandbox (Linux's bubblewrap, `bwrap`), a command sees its workspace, read-write, and
 of everything else only the paths `settings.json`'s `sandbox` lists that exist: `ro` read-only, `rw`

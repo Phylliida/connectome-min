@@ -9,10 +9,9 @@
 //! use, a system prompt the user changed) is the context message (`said`, in sections): a message of the
 //! participant `context` in the log, appended only when it says what the last one didn't: before a
 //! message joins the log (the user's, the partner's, a notice), so the model reads it before what it's
-//! told, or as a step starts, when it changed with no message to go before. It says only the sections
-//! that changed (`message`), while the last whole one is still in the context raw, not yet in a memory;
-//! else it says all of it again. Each holds every section as it now reads in a block of its own
-//! (STATE), which no request carries, so the server knows them again after a restart. A memory
+//! told, or as a step starts, when it changed with no message to go before. Only the first gives the
+//! whole context. Each carries a snapshot of all sections in a private block (STATE), so even after
+//! a fold, restart or fork, the next update says only what changed since the latest one. A memory
 //! taking the last one doesn't append it again: the model keeps what it said through the memory, and
 //! the same message again mid-conversation reads as news, as of a fork. A tool the server has that the prompt
 //! doesn't declare (an MCP server's, added since) isn't the session's; one it declares that the server
@@ -40,6 +39,8 @@ pub const NOT_COMPANION: &str = "only a companion turns Auto off";
 pub const NO_SEARCH: &str = "no search server is set";
 pub const JOBS_OFF: &str = "the user has turned background jobs off";
 const NO_CHANNEL: &str = "you're in no channel";
+const TOOL_PREFIX: &str = "Tools you can't use now: ";
+const EXTRA_FOLDERS: &str = ", besides the folders named below";
 const GONE: &str = "the server no longer has it";
 
 /// The prompt a session's requests carry, {system, tools}: as recorded, with the definitions of the
@@ -65,16 +66,37 @@ pub fn gone(prompt: &Value, tools: &Toolbox) -> Toolbox {
     Toolbox(missing.flat_map(|d| tools::unavailable(d.clone(), GONE.into()).0).collect())
 }
 
-/// What session `s`'s context messages have said, read back from its log's end (Told::default before its first).
-pub fn last(s: &Session) -> Told {
-    let mut said = (0..s.count("messages")).rev().map(|i| s.read("messages", i)).filter(|m| m["participant"] == CONTEXT);
-    let state = |m: &Value| m["content"].arr().iter().find(|b| b["type"] == STATE).cloned();
-    let Some(last) = said.next() else { return Told::default() };
-    let sections = state(&last).map(|st| st["sections"].arr().iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect());
-    let text = last["content"].arr().first().and_then(|b| b["text"].as_str()).unwrap_or("").to_string();
-    let is_whole = |m: &Value| state(m).is_none_or(|st| st["whole"] == true); // one from before sections were kept says all of it
-    let whole = std::iter::once(last.clone()).chain(said).find(is_whole).and_then(|m| m["id"].as_u64());
-    Told { sections, text, whole }
+/// The most recent snapshot in the log, including the part inherited from a parent. The model's
+/// compiled context and the state of its memories have no bearing on what changed.
+pub fn last(s: &Session) -> Sections {
+    let Some(last) = (0..s.count("messages")).rev().map(|i| s.read("messages", i)).find(|m| m["participant"] == CONTEXT)
+        else { return vec![] };
+    if let Some(state) = last["content"].arr().iter().find(|b| b["type"] == STATE) {
+        return state["sections"].arr().iter().filter_map(|p| Some((p[0].as_str()?.into(), p[1].as_str()?.into()))).collect();
+    }
+    legacy(last["content"][0]["text"].as_str().unwrap_or_default())
+}
+
+/// Before context_state, each message was a complete set of paragraphs. The system prompt was last
+/// and can itself contain arbitrary paragraphs; never interpret them as settings.
+fn legacy(text: &str) -> Sections {
+    let mut parts = vec![];
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.starts_with("The user has changed your system prompt") || rest.starts_with("The user has removed your system prompt") {
+            parts.push(("system".into(), rest.into()));
+            break;
+        }
+        let (line, next) = rest.split_once("\n\n").unwrap_or((rest, ""));
+        rest = next;
+        let key = [ ("You are the session ", "who"), ("Your workspace is ", "workspace"), ("You have no workspace", "workspace"),
+            ("You're on the kanban board", "boards"), ("You're in the channels ", "channels"), ("You can read (not write) your own logs", "logs"),
+            ("Your schedule is ", "schedule"), ("Your partner is ", "partner"), (TOOL_PREFIX, "tools") ];
+        if let Some((_, key)) = key.iter().find(|(prefix, _)| line.starts_with(prefix)) {
+            parts.push((key.to_string(), line.into()));
+        }
+    }
+    parts
 }
 
 /// What a session reads outside its workspace besides the sandbox's paths, read-only: the channels it's
@@ -120,9 +142,9 @@ pub fn logs(s: &Session, settings: &SessionSettings) -> Option<String> {
 
 /// The context message for session `name` now: what it is and has that its `prompt` doesn't say, from
 /// its `settings`, the `sandbox` its commands run in, if any, the `boards` it's on, whether the server
-/// has a search server (`searching`), and the `tools` the server has.
+/// has a search server (`all.search`), and the `tools` the server has.
 #[allow(clippy::too_many_arguments)]
-pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sandbox: Option<&Sandbox>, boards: &[String], searching: bool, tools: &Toolbox, prompt: &Value) -> Sections {
+pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sandbox: Option<&Sandbox>, boards: &[String], all: &Settings, tools: &Toolbox, prompt: &Value) -> Sections {
     let parent = s.fork["parent"].as_str().map(|path| Path::new(path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
     let forked = parent.map_or(String::new(), |parent| format!(", a fork of {parent} from its message {}", s.fork["at"]));
     let mut lines: Vec<(&str, String)> = vec![("who", format!("You are the session {name}{forked}."))];
@@ -144,8 +166,11 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
         (None, _) => format!("You have no workspace: {reaching} fail until the user gives you one."),
         (Some(dir), None) => format!("Your workspace is {}: {reaching} work there.", dir.display()),
         (Some(dir), Some(b)) => {
-            let (rw, ro): (Vec<&String>, Vec<&String>) = (b.rw.iter().filter(|p| !named(p)).collect(), b.ro.iter().filter(|p| !named(p)).collect());
-            let below = if rw.len() < b.rw.len() || ro.len() < b.ro.len() { ", besides the folders named below" } else { "" };
+            // Only the extra bindings appended by sandbox() can be described by other sections. A
+            // base path such as /tmp mustn't disappear just because a channel's log is under it.
+            let paths = |paths: &[String], base: usize| paths.iter().take(base).chain(paths.iter().skip(base).filter(|p| !named(p))).cloned().collect_vec();
+            let (rw, ro) = (paths(&b.rw, all.sandbox.rw.len()), paths(&b.ro, all.sandbox.ro.len()));
+            let below = if rw.len() < b.rw.len() || ro.len() < b.ro.len() { EXTRA_FOLDERS } else { "" };
             format!("Your workspace is {}: {reaching} work there, in a sandbox: outside it they can write only {rw:?} and read {ro:?}{below}{}.",
                 dir.display(), if b.network { "" } else { ", and have no network" })
         }
@@ -153,12 +178,12 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
     let partnered = settings.partner().is_some();
     let have = tools.names();
     let mut off: Vec<String> = [(!settings.images, "read_image", IMAGES_OFF), (!settings.questions, "ask_user", QUESTIONS_OFF), (!partnered, "message and finish", NO_PARTNER),
-        (partnered && settings.accompanies.is_none(), "finish", NOT_COMPANION), (settings.channels.is_empty(), "message_channel", NO_CHANNEL), (!searching, "web_search", NO_SEARCH),
+        (partnered && settings.accompanies.is_none(), "finish", NOT_COMPANION), (settings.channels.is_empty(), "message_channel", NO_CHANNEL), (all.search.is_none(), "web_search", NO_SEARCH),
         (!settings.jobs, "run_job, jobs and stop_job", JOBS_OFF)]
         .into_iter().filter(|&(on, ..)| on).map(|(_, tool, why)| format!("{tool} ({why})")).collect();
     off.extend(prompt["tools"].arr().iter().filter_map(|d| d["name"].as_str()).filter(|n| !have.contains(n)).map(|n| format!("{n} ({GONE})")));
     if !off.is_empty() {
-        lines.push(("tools", format!("Tools you can't use now: {}.", off.join(", "))));
+        lines.push(("tools", format!("{TOOL_PREFIX}{}.", off.join(", "))));
     }
     let system = settings.system.as_deref().filter(|s| !s.is_empty());
     match (system, prompt["system"].as_str()) {
@@ -174,57 +199,79 @@ pub fn said(app: &App, name: &str, s: &Session, settings: &SessionSettings, sand
 fn gone_section(key: &str) -> &'static str {
     match key {
         "boards" => "You're on no board now.",
-        "channels" => "You're in no channel now.",
+        "channels" => "You're in no channel now: message_channel is unavailable.",
         "logs" => "You can't read your logs now.",
         "schedule" => "You have no schedule now.",
         "partner" => "You have no partner now.",
-        "tools" => "You can use all your tools now.",
         "system" => "Your system prompt is the one you started with again.",
         _ => "",
     }
 }
 
-/// The context message that says all of `now`.
-pub fn whole(now: &Sections) -> String {
-    format!("Current context (it replaces any earlier one):\n\n{}", now.iter().map(|(_, line)| line.as_str()).join("\n\n"))
+/// The tool list in existing snapshots is a sentence. Its entries end in a parenthesized reason;
+/// splitting on commas alone would split "run_job, jobs and stop_job". A change of channel already
+/// explains message_channel. A new partner likewise says how to talk to it.
+fn disabled(parts: &Sections) -> Vec<&str> {
+    let line = parts.iter().find(|(k, _)| k == "tools").map_or("", |(_, t)| t.as_str());
+    line.strip_prefix(TOOL_PREFIX).unwrap_or(line).trim_end_matches('.').split_inclusive(')')
+        .map(|entry| entry.trim_start_matches(", ")).filter(|entry| !entry.starts_with("message_channel (")).collect()
 }
 
-/// The context message that says how `now` differs from `was`: each section that's new or changed, then
-/// what's no longer so of each that's gone; None if nothing has.
-pub fn changes(was: &Sections, now: &Sections) -> Option<String> {
-    let changed = now.iter().filter(|s| !was.contains(s)).map(|(_, line)| line.as_str());
-    let gone = was.iter().filter(|(key, _)| !now.iter().any(|(k, _)| k == key)).map(|(key, _)| gone_section(key));
-    let said: Vec<&str> = changed.chain(gone).collect();
-    (!said.is_empty()).then(|| format!("What's changed in your context since the last context message (the rest of it still holds):\n\n{}", said.join("\n\n")))
+/// A sandbox's cross-reference to separate notices isn't a workspace change. Nor is the spelling
+/// of the list of file tools: read_image is covered by the tool changes.
+fn workspace(text: &str) -> String {
+    let mut line = text.to_string();
+    if let Some((paths, end)) = text.rsplit_once(']') && let Some(end) = end.strip_prefix(EXTRA_FOLDERS) {
+        line = format!("{paths}]{end}");
+    }
+    line.replace(": bash, edit and read_image ", ": bash and edit ")
 }
 
-/// What a session's context messages have said, as its log has it: the last one's sections (None for one
-/// from before sections were kept) and its text, and which message is the last whole one.
-#[derive(Clone, Default)]
-pub struct Told { pub sections: Option<Sections>, pub text: String, pub whole: Option<u64> }
+/// The sections that changed and explicit notices for settings that went away. Tool entries are
+/// compared individually, so changing one doesn't repeat every unrelated restriction.
+fn changes(was: &Sections, now: &Sections) -> Vec<String> {
+    let mut lines = vec![];
+    for (key, text) in now {
+        if key == "tools" { continue }
+        let old = was.iter().find(|(k, _)| k == key);
+        if old.is_some_and(|(_, t)| t == text || (key == "workspace" && workspace(t) == workspace(text))) { continue }
+        lines.push(text.clone());
+    }
+    for (key, _) in was {
+        if key != "tools" && !now.iter().any(|(k, _)| k == key) {
+            lines.push(gone_section(key).into());
+        }
+    }
+    let (before, after) = (disabled(was), disabled(now));
+    let off = after.iter().filter(|item| !before.contains(item)).join(", ");
+    if !off.is_empty() { lines.push(format!("Newly unavailable: {off}.")); }
+    let enabled = before.iter().filter(|item| !after.contains(item)).filter_map(|item| {
+        let (name, _) = item.split_once(" (")?;
+        match name {
+            // A new partner's own notice covers message/finish. Losing one disables both together.
+            "message and finish" => None,
+            "finish" if after.iter().any(|t| t.starts_with("message and finish (")) => None,
+            _ => Some(name),
+        }
+    }).join(", ");
+    if !enabled.is_empty() { lines.push(format!("Now enabled: {enabled}.")); }
+    lines
+}
 
-/// The context message `told` leads to now that its sections are `now`: None if it says nothing new; the
-/// changes alone if the last whole one is still raw, past every message a memory in the last compile
-/// took (`folded`); else the whole of it. Its sections ride along in a STATE block.
-pub fn message(told: &Told, now: &Sections, folded: Option<u64>) -> Option<Value> {
-    let whole_now = whole(now);
-    let unchanged = match &told.sections { Some(was) => was == now, None => told.text == whole_now };
-    if unchanged { return None }
-    let raw = told.whole.is_some_and(|w| folded.is_none_or(|f| w > f));
-    let (text, is_whole) = match (&told.sections, raw) {
-        (Some(was), true) => (changes(was, now)?, false),
-        _ => (whole_now, true),
+/// The first message introduces the session. From then on, only changes are visible; the complete
+/// snapshot is saved alongside the text, not sent to the model.
+pub fn message(was: &Sections, now: &Sections) -> Option<Value> {
+    if was == now { return None }
+    let first = was.is_empty();
+    let text = if first {
+        format!("Current context (it replaces any earlier one):\n\n{}", now.iter().map(|(_, t)| t).join("\n\n"))
+    } else {
+        let delta = changes(was, now);
+        if delta.is_empty() { return None }
+        format!("What's changed in your context since the last context message (the rest of it still holds):\n\n{}", delta.join("\n\n"))
     };
-    let sections: Vec<Value> = now.iter().map(|(k, t)| Value::from(vec![Value::from(k.as_str()), Value::from(t.as_str())])).collect();
-    let state = obj! {"type" => STATE, "whole" => is_whole, "sections" => sections};
+    let state = obj! {"type" => STATE, "whole" => first, "sections" => serde_json::to_value(now).expect("pairs of strings")};
     Some(obj! {"participant" => CONTEXT, "content" => vec![obj! {"type" => "text", "text" => text}, state]})
-}
-
-/// The last message a memory in session `s`'s last compile took the place of, if one did.
-pub fn folded(s: &Session) -> Option<u64> {
-    let last = s.last("compiles")?;
-    last["frontier"].arr().iter().map(|n| (n.arr()[0].as_u64().unwrap_or(0), n.arr()[1].as_u64().unwrap_or(0)))
-        .filter(|&(level, _)| level >= 1).filter_map(|(level, p)| s.read(&format!("layer{level}"), p)["last"].as_u64()).max()
 }
 
 #[cfg(test)]
@@ -234,38 +281,55 @@ mod tests {
     fn sections(pairs: &[(&str, &str)]) -> Sections { pairs.iter().map(|(k, t)| (k.to_string(), t.to_string())).collect() }
 
     #[test]
-    fn a_context_message_says_only_what_changed_while_the_last_whole_one_is_raw() {
-        let was = sections(&[("who", "You are a."), ("workspace", "Your workspace is /w."), ("channels", "You're in #chat."), ("tools", "Tools you can't use now: x.")]);
-        let now = sections(&[("who", "You are a."), ("workspace", "Your workspace is /v."), ("tools", "Tools you can't use now: x."), ("schedule", "Your schedule is s.")]);
-        let told = Told { sections: Some(was.clone()), text: whole(&was), whole: Some(10) };
-        let said = |folded| message(&told, &now, folded).map(|m| (m["content"][0]["text"].as_str().unwrap().to_string(), m["content"][1]["whole"] == true));
-        let (text, is_whole) = said(Some(9)).unwrap(); // the last whole one, message 10, is past what memories took
-        assert!(!is_whole);
-        assert_eq!(text.split("\n\n").skip(1).collect::<Vec<_>>(), ["Your workspace is /v.", "Your schedule is s.", "You're in no channel now."]);
-        assert_eq!(said(None).unwrap().1, false); // nothing folded yet
-        assert_eq!(said(Some(10)), Some((whole(&now), true))); // a memory took it: all of it again
-        assert!(message(&Told { sections: Some(now.clone()), ..told.clone() }, &now, None).is_none()); // nothing new
-        // one from before sections were kept: unchanged if its text is the whole message now, else all of it
-        let legacy = Told { sections: None, text: whole(&now), whole: Some(3) };
-        assert!(message(&legacy, &now, None).is_none());
-        assert_eq!(message(&Told { text: "old".into(), ..legacy }, &now, None).unwrap()["content"][1]["whole"], true);
-        assert_eq!(message(&Told::default(), &now, None).unwrap()["content"][0]["text"], whole(&now).as_str()); // the first
+    fn only_the_first_message_is_whole_even_when_a_memory_took_it() {
+        let dir = std::env::temp_dir().join(format!("connectome-deltas-test-{}", std::process::id()));
+        let s = Session::open(&dir);
+        let who = ("who", "You are the session wren.");
+        let work = ("workspace", "Your workspace is /w: bash and edit work there.");
+        let first = sections(&[who, work, ("logs", "You can read your logs.")]);
+        let msg = message(&last(&s), &first).unwrap();
+        assert_eq!(msg["content"][1]["whole"], true);
+        s.append("messages", msg);
+        s.append("layer1", obj! {"first" => 0, "last" => 0});
+        s.append("compiles", obj! {"frontier" => vec![vec![1, 0]]});
+        let reopened = Session::open(&dir);
+        assert!(message(&last(&reopened), &first).is_none());
+        let next = sections(&[who, work, ("schedule", "Your schedule is ready.")]);
+        let delta = message(&last(&reopened), &next).unwrap();
+        assert_eq!(delta["content"][1]["whole"], false);
+        assert_eq!(delta["content"][0]["text"].as_str().unwrap().split("\n\n").skip(1).collect_vec(), ["Your schedule is ready.", "You can't read your logs now."]);
+        reopened.append("messages", delta);
+        assert_eq!(last(&Session::open(&dir)), next);
+        assert_eq!(changes(&next, &sections(&[who, work])), ["You have no schedule now."]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn folded_is_the_last_message_a_memory_in_the_last_compile_took() {
-        let dir = std::env::temp_dir().join(format!("connectome-context-test-{}", std::process::id()));
-        let s = Session::open(dir.clone());
-        assert_eq!(folded(&s), None); // no compile yet
-        s.append("layer1", obj! {"first" => 0, "last" => 9});
-        s.append("layer1", obj! {"first" => 10, "last" => 19});
-        s.append("layer2", obj! {"first" => 0, "last" => 19});
-        s.append("compiles", obj! {"frontier" => vec![vec![1, 0], vec![0, 2], vec![0, 3]]});
-        assert_eq!(folded(&s), Some(9));
-        s.append("compiles", obj! {"frontier" => vec![vec![2, 0], vec![0, 2]]});
-        assert_eq!(folded(&s), Some(19));
-        s.append("compiles", obj! {"frontier" => vec![vec![0, 0], vec![0, 1]]}); // all raw
-        assert_eq!(folded(&s), None);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn channel_and_tool_changes_dont_repeat_other_settings() {
+        let who = ("who", "You are the session wren.");
+        let before = sections(&[who, ("workspace", "Sandbox: read [], and have no network."),
+            ("tools", "Tools you can't use now: message and finish (you have no partner), message_channel (you're in no channel), run_job, jobs and stop_job (the user has turned background jobs off).")]);
+        let joined = sections(&[who, ("workspace", "Sandbox: read [], besides the folders named below, and have no network."),
+            ("channels", "You're in #lounge: message_channel posts there."),
+            ("tools", "Tools you can't use now: message and finish (you have no partner), run_job, jobs and stop_job (the user has turned background jobs off).")]);
+        assert_eq!(changes(&before, &joined), [joined[2].1.as_str()]);
+        assert_eq!(changes(&joined, &before), [gone_section("channels")]);
+        let mut mixed = joined.clone();
+        mixed[1].1 = "Sandbox: read [], besides the folders named below.".into();
+        mixed[3].1 = "Tools you can't use now: message and finish (you have no partner), ask_user (the user has turned questions off).".into();
+        assert_eq!(changes(&before, &mixed), [mixed[1].1.as_str(), &mixed[2].1,
+            "Newly unavailable: ask_user (the user has turned questions off).", "Now enabled: run_job, jobs and stop_job."]);
+    }
+
+    #[test]
+    fn a_pre_snapshot_message_is_also_a_baseline() {
+        let was = sections(&[("who", "You are the session wren."), ("workspace", "Your workspace is /w: bash and edit work there."),
+            ("system", "The user has changed your system prompt. It now reads:\n\nKeep going.\n\nYou're in the channels #not-a-setting.")]);
+        let text = message(&vec![], &was).unwrap()["content"][0]["text"].as_str().unwrap().to_string();
+        let restored = legacy(&text);
+        assert_eq!(restored, was);
+        let mut fork = was;
+        fork[0].1 = "You are the session wren-2, a fork of wren from its message 2.".into();
+        assert_eq!(changes(&restored, &fork), [fork[0].1.as_str()]);
     }
 }

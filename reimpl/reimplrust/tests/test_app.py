@@ -1812,6 +1812,10 @@ def chatted(turns, tls, ca, baseline) -> str:
         if why := misgrouped(state, layers):
             raise SystemExit(why)
         call(port, '/api/s/main/settings', {'system': 'You are being tested.'})
+        say(port, 'main', 'echo after the folds')
+        changed = [words(m) for m in call(port, '/api/s/main/messages') if m['participant'] == 'context'][-1]
+        if not changed.startswith(CHANGES_SAY) or changed.split('\n\n')[1:] != ['The user has changed your system prompt. It now reads:', 'You are being tested.']:
+            raise SystemExit(f'a setting changed after folding gave more than the change: {changed!r}')
         if (made := call(port, '/api/s/main/fork', {'at': 20, 'name': 'branch'})).get('messages') != 21:   # the fork as the page then shows it
             raise SystemExit(f'the fork answered {str(made)[:80]}, not its state with 21 messages')
         logged = lambda name, query: call(port, f'/api/s/{name}/messages?{query}')
@@ -3186,6 +3190,20 @@ def contexted(tls, ca) -> str:
         if forked[-1:] == changed[-1:] or f'You are the session wren-beta, a fork of wren-alpha from its message {at}.' not in forked[-1] or not forked[-1].startswith(CHANGES_SAY) \
                 or 'log the ships' in forked[-1]:   # only what changed: its name; the parent's whole message is still in its context
             raise SystemExit(f'the fork\'s context messages said {forked}')
+        # Joining a first channel affects a sandbox binding and enables a tool, but the channel
+        # section says both. Inspect the actual text sent, not the private context_state snapshot.
+        call(port, '/api/channels', {'name': 'harbor'})
+        call(port, '/api/s/wren-beta/channel', {'channel': 'harbor', 'inputs': True})
+        say(port, 'wren-beta', 'Message 4: the harbor')
+        update = said('wren-beta')[-1]
+        if not update.startswith(CHANGES_SAY) or len(update.split('\n\n')) != 2 or 'channels #harbor: message_channel posts there' not in update \
+                or '/harbor/posts.jsonl' not in update or update not in [b.get('text') for m in seen['wire'][-1][1]['messages'] for b in m['content']]:
+            raise SystemExit(f'joining a channel should send only its section, got {update!r}')
+        call(port, '/api/s/wren-beta/channel', {'channel': 'harbor', 'leave': True})
+        say(port, 'wren-beta', 'Message 5: leaving')
+        left = said('wren-beta')[-1]
+        if not left.startswith(CHANGES_SAY) or left.split('\n\n')[1:] != ["You're in no channel now: message_channel is unavailable."]:
+            raise SystemExit(f'leaving a channel sent {left!r}')
         return f'a session\'s prompt kept through a new system prompt, a workspace, images and a fork, its {len(names)} tools declared from the first; {len(changed)} context messages, and its fork\'s'
     finally:
         app.terminate()

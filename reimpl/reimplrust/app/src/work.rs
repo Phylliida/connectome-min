@@ -100,7 +100,7 @@ impl Setup {
         let sandbox = settings.sandbox.then(|| context::sandbox(app, name, &s, &all, &settings));
         let tools = toolbox(app, settings.workspace.as_deref(), sandbox.clone(), settings.images, search::toolbox(app, name, &all), &reach) + companion::tools(app, name, &settings) + channels::tools(app, name) + jobs::native(app, name, &settings) + ask::tool();
         let prompt = context::prompt(&s, settings.system.as_deref().filter(|s| !s.is_empty()), &tools);
-        let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, all.search.is_some(), &tools, &prompt);
+        let context = context::said(app, name, &s, &settings, sandbox.as_ref(), &boards, &all, &tools, &prompt);
         let gone = context::gone(&prompt, &tools);
         let (system, definitions) = (prompt["system"].as_str().map(str::to_string), Some(prompt["tools"].clone()).filter(Value::is_array));
         Ok(Setup { overhead: overhead(system.as_deref(), &definitions), system, boards, settings, llm, tools: tools + gone, prompt, definitions, context })
@@ -434,7 +434,7 @@ pub struct Worker<'a> {
     pub taken: &'a Cell<u64>, // how many jobs the thread has taken from `jobs`
     pub later: &'a RefCell<VecDeque<(u64, Job)>>,
     sent: &'a RefCell<Option<Sent>>, // the last request the session's steps sent
-    told: &'a RefCell<Option<context::Told>>, // what the session's context messages have said, after a restart known again from the log (context::last)
+    told: &'a RefCell<Option<context::Sections>>, // what the session's context messages have said, after a restart known again from the log (context::last)
     remembered: u64,                  // the memories the session had as the job began, for the pages' count of those it forms (Memory)
 }
 
@@ -560,12 +560,11 @@ impl Worker<'_> {
 
     /// The context message appended if it says what the last one didn't (context.rs); whether it was.
     fn update_context(&self, setup: &Setup) -> bool {
-        let told = self.told.borrow_mut().get_or_insert_with(|| context::last(&self.s)).clone();
-        let Some(message) = context::message(&told, &setup.context, context::folded(&self.s)) else { return false };
-        let (text, whole) = (message["content"][0]["text"].as_str().unwrap_or("").to_string(), message["content"][1]["whole"] == true);
+        let mut saved = self.told.borrow_mut();
+        let last = saved.get_or_insert_with(|| context::last(&self.s));
+        let Some(message) = context::message(last, &setup.context) else { return false };
         append(&self.s, &message, &setup.settings.config);
-        let at = self.s.count("messages") - 1;
-        *self.told.borrow_mut() = Some(context::Told { sections: Some(setup.context.clone()), text, whole: if whole { Some(at) } else { told.whole } });
+        last.clone_from(&setup.context);
         true
     }
 
